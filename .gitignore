@@ -1,0 +1,34 @@
+# build output
+build/
+*.o
+*.a
+*.so
+*.ptx
+*.cubin
+*.fatbin
+
+# raw renders (compare_*.ppm, screenshots) — keep bench.csv and screenshot.png for the README
+results/*.ppm
+
+# profiler / sanitizer / debugger output
+*.nsys-rep
+*.ncu-rep
+*.qdrep
+*.sqlite
+core
+core.*
+vgcore.*
+
+# python
+__pycache__/
+*.pyc
+
+# editors / OS
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+
+# local Claude Code settings
+.claude/settings.local.json
