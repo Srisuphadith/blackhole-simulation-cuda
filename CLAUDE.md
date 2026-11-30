@@ -32,6 +32,7 @@ make                 # build -> build/blackhole (prints registers of baseline/op
 make test            # test_physics + --compare (4 GPU variants + cpu-mt vs strict reference, 5 views)
 make bench           # scripts/bench.sh (~3.5 min) -> results/bench.csv, summary.md, plots/
 make profile         # scripts/profile.sh -> results/profile/ (nvprof, SASS, warp stats, occupancy, sanitizer)
+make -C report       # IEEE report -> report/main.pdf (make -C report figures first if results changed)
 ./build/blackhole --screenshot results/shot.ppm   # convert to PNG with PIL, then Read to look at it
 ```
 
@@ -90,4 +91,5 @@ make profile         # scripts/profile.sh -> results/profile/ (nvprof, SASS, war
 1. `make` must have no new warnings; check the register counts it prints
 2. `make test` must pass completely (physics + compare on 5 views)
 3. If you change shading or the scene, render a screenshot and look at the actual image
-4. If it affects performance: `make bench` and `make profile`, then update README and docs/
+4. If it affects performance: `make bench` and `make profile`, then update README, docs/ and
+   report/main.tex (`make -C report figures && make -C report`), and check the report is still 4-6 pages

@@ -10,7 +10,7 @@ one of the grading areas (correctness / CUDA optimization / benchmarking):
 |---|---|---|---|
 | Member 1 — Srisuphadith Rattanaprasert (66070501052) | **Physics and correctness**: how light moves near a black hole, scene shading, physics tests, the strict CPU reference and the GPU-vs-reference check | `src/physics.h`, `tests/test_physics.cpp`, `src/render_ref.cpp`, `--compare` in `src/main.cpp` | [member1-physics.md](member1-physics.md) |
 | Member 2 — Phubordin Ramsiri (66070501041) | **CUDA kernels and profiling**: baseline kernel, the two kernel optimizations (fast-math, warp tiles), build system, profiling evidence | `src/kernel_baseline.cu`, `src/kernel_optimized.cu`, `src/kernels.h`, `Makefile`, `scripts/profile.sh`, `scripts/sass_stats.py`, `scripts/occupancy_experiment.sh`, `scripts/profile_metrics.sh`, `--warp-stats` | [member2-gpu-optimization.md](member2-gpu-optimization.md) |
-| Member 3 — Adisorn Parama (66070501060) | **CUDA host side, CPU version, app and benchmarking**: GPU memory and timing, pinned-memory optimization, OpenMP renderer, interactive window, camera and test views, benchmark harness, tables and plots | `src/render_cuda.cu`, `src/render_cpu.cpp`, `src/camera.h`, window/`--bench` in `src/main.cpp`, `scripts/bench.sh`, `scripts/summary.py`, `scripts/plot.py` | [member3-cpu-app-benchmark.md](member3-cpu-app-benchmark.md) |
+| Member 3 — Adisorn Parama (66070501060) | **CUDA host side, CPU version, app and benchmarking**: GPU memory and timing, pinned-memory optimization, OpenMP renderer, interactive window, camera and test views, benchmark harness, tables and plots | `src/render_cuda.cu`, `src/render_cpu.cpp`, `src/camera.h`, window/`--bench` in `src/main.cpp`, `scripts/bench.sh`, `scripts/summary.py`, `scripts/plot.py`, `scripts/report_figures.sh` | [member3-cpu-app-benchmark.md](member3-cpu-app-benchmark.md) |
 
 ## How the parts fit together
 
@@ -54,6 +54,12 @@ one of the grading areas (correctness / CUDA optimization / benchmarking):
 - Optimized vs. baseline GPU: **2.14×** (2.08–2.32× over 5 image sizes)
 - Optimized GPU vs. CPU: **250×** vs. 1 thread, **12.5×** vs. 28 threads
 - Correctness: all 4 GPU versions match the strict CPU reference on all 5 views (25/25 pass)
+
+## Technical report
+
+The report ([report/main.pdf](../report/main.pdf)) follows the same split: Srisuphadith wrote
+Background and the correctness parts, Phubordin wrote the kernel design and the profiling analysis,
+and Adisorn wrote the host-side optimization, timing method and benchmark results.
 
 ## Who presents what (suggested)
 

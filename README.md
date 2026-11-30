@@ -29,6 +29,17 @@ Each member wrote up their own part in detail: [docs/team.md](docs/team.md),
 
 ---
 
+## Technical report
+
+The IEEE-format report is in [report/main.pdf](report/main.pdf) (LaTeX source: `report/main.tex`).
+
+```bash
+make -C report figures   # copy plots and test-view images from results/ (after make bench + make test)
+make -C report           # build report/main.pdf (needs TeX Live: pdflatex, latexmk, IEEEtran)
+```
+
+---
+
 ## Results at a glance
 
 All numbers are from [results/bench.csv](results/bench.csv) (`make bench`). Every version renders the
@@ -325,8 +336,10 @@ marked `BH_HD` (`__host__ __device__` for nvcc), so the CPU and GPU run exactly 
 │   └── main.cpp              window/input, --bench, --compare, --warp-stats
 ├── tests/test_physics.cpp    physics tests
 ├── scripts/                  bench.sh, summary.py, plot.py, profile.sh, sass_stats.py,
-│                             occupancy_experiment.sh, profile_metrics.sh
+│                             occupancy_experiment.sh, profile_metrics.sh,
+│                             report_figures.sh
 ├── results/                  bench.csv, summary.md, compare.txt, plots/, profile/
+├── report/                   IEEE report: main.tex, references.bib, figures/, main.pdf
 └── docs/                     team split and each member's write-up
 ```
 
@@ -346,7 +359,9 @@ marked `BH_HD` (`__host__ __device__` for nvcc), so the CPU and GPU run exactly 
 External code and resources (no external libraries other than those listed in Requirements):
 - Blackbody color approximation: Tanner Helland, "How to Convert Temperature (K) to RGB" (2012).
 - Integer hash `hash_u32` in `physics.h`: the "lowbias32" hash by Chris Wellons (hash-prospector).
-- [Disclose any AI assistance here if your course requires it]
+- **AI assistance:** we used an AI coding assistant (Claude Code, Anthropic) to write code, run tests,
+  and help write the documentation and the report. The team defined the project goals and what to test
+  and measure, reviewed the code and results, and is responsible for all content.
 
 References:
 - O. James, E. von Tunzelmann, P. Franklin, K. S. Thorne, "Gravitational lensing by spinning black

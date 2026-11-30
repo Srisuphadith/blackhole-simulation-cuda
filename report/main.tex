@@ -1,0 +1,534 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage[caption=false,font=footnotesize]{subfig}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage[capitalise,nameinlink]{cleveref}
+\crefname{lstlisting}{Listing}{Listings}
+\Crefname{lstlisting}{Listing}{Listings}
+
+\lstset{
+  basicstyle=\ttfamily\scriptsize,
+  columns=fullflexible,
+  keepspaces=true,
+  frame=single,
+  framerule=0.3pt,
+  xleftmargin=2pt, xrightmargin=2pt,
+  commentstyle=\color{gray},
+  language=C++,
+  morekeywords={__global__,__launch_bounds__}
+}
+
+\newcommand{\repo}{\url{https://github.com/Srisuphadith/blackhole-simulation-cuda}}
+
+\begin{document}
+
+\title{Real-Time Black Hole Ray Tracing on a GTX~1050:\\
+Baseline vs.\ Optimized CUDA Kernels%
+\thanks{Final project for CPE 393 GPU Programming. Source code, test scripts and all benchmark data: \repo}}
+
+\author{
+\IEEEauthorblockN{%
+\begin{tabular}{ccc}
+Srisuphadith Rattanaprasert & Phubordin Ramsiri & Adisorn Parama\\
+{\normalsize 66070501052} & {\normalsize 66070501041} & {\normalsize 66070501060}
+\end{tabular}}
+\IEEEauthorblockA{\textit{Department of Computer Engineering}\\
+\textit{King Mongkut's University of Technology Thonburi (KMUTT)}, Bangkok, Thailand}
+}
+
+\maketitle
+
+\begin{abstract}
+We built a real-time renderer that shows what a non-rotating (Schwarzschild) black hole with an
+accretion disk looks like. For every pixel, it follows a light ray along its curved path through
+spacetime using a fourth-order Runge--Kutta (RK4) integrator. This needs about 77 million
+integration steps for one 1280$\times$720 frame, but every ray is independent, so the problem
+fits a GPU very well. We wrote a straightforward baseline CUDA kernel and then improved it in
+three steps: fast-math intrinsics, a 2D warp-tile thread mapping, and pinned host memory. On an
+NVIDIA GTX~1050, the optimized version is 2.08--2.32$\times$ faster than the baseline across five
+image sizes (360p to 4K). At 720p it renders a frame in 8.6~ms (115~FPS), which is about
+12.5$\times$ faster than the same code on all 28 threads of an Intel Core i7-14700K. All GPU
+versions match a strict-IEEE CPU reference within a stated tolerance on five test views. Profiling
+shows that the main speedup comes from the compiler generating 2.4$\times$ fewer instructions and
+almost 10$\times$ fewer branches. Code and data: \repo.
+\end{abstract}
+
+\begin{IEEEkeywords}
+CUDA, GPU programming, ray tracing, general relativity, black hole, performance optimization
+\end{IEEEkeywords}
+
+%=====================================================================
+\section{Introduction}
+
+Pictures of black holes, like the one in the movie \emph{Interstellar}~\cite{james2015}, are made
+by tracing light rays through curved spacetime. Near a black hole, light does not travel in
+straight lines. It bends around the black hole, so we can see the back of the accretion disk
+\emph{above} the black hole, and the black hole casts a dark ``shadow''. Luminet made the first
+such image by hand calculation in 1979~\cite{luminet1979}.
+
+To render this, every pixel needs its own light ray, and every ray has to be integrated step by
+step. One 1280$\times$720 frame has 921,600 rays and needs about 77 million RK4 steps. On one CPU
+core this takes more than 2~seconds per frame, which is far from real time.
+
+On the other hand, the rays do not depend on each other at all. This is a perfect fit for a GPU,
+which can run thousands of threads at the same time. Our goal was to make this renderer run in real
+time on a cheap, older GPU (GTX~1050, released in 2016), and to measure carefully how much each
+optimization helps.
+
+Our main contributions are:
+\begin{itemize}
+\item An interactive renderer where you can fly around the black hole with the keyboard and mouse,
+with CPU and GPU versions that all use the \emph{same} physics code.
+\item A baseline CUDA kernel and three optimizations, each measured on its own (an ablation study).
+\item A correctness check of every GPU version against a strict CPU reference on five views, and
+physics tests against known results from general relativity.
+\item Profiling evidence (instruction counts, warp efficiency, an occupancy experiment) that
+explains \emph{why} the optimized kernel is faster.
+\end{itemize}
+
+%=====================================================================
+\section{Background}
+
+\subsection{Light rays near a black hole}
+
+We use units where the Schwarzschild radius (the size of the event horizon) is $r_s = 1$. Then the
+event horizon is at $r = 1$, the \emph{photon sphere} (where light can orbit in a circle) is at
+$r = 1.5$, and the innermost stable circular orbit (ISCO), where the accretion disk starts, is at
+$r = 3$.
+
+The path of a light ray in Schwarzschild spacetime follows the orbit equation
+$u'' + u = \tfrac{3}{2} r_s u^2$ with $u = 1/r$~\cite{mtw1973}. Spherical coordinates are awkward to
+use in a ray tracer, so we use an equivalent form in normal $x, y, z$ coordinates:
+\begin{equation}
+\frac{d^2\mathbf{x}}{d\lambda^2} = -\frac{3}{2}\, h^2 \frac{\mathbf{x}}{|\mathbf{x}|^5},
+\qquad h = |\mathbf{x} \times \mathbf{v}|,
+\label{eq:geodesic}
+\end{equation}
+where $\mathbf{v} = d\mathbf{x}/d\lambda$. This looks like Newtonian gravity with an extra
+$1/r^5$ term that only matters close to the black hole. The angular momentum $h$ stays constant
+along the ray, so it is computed once per ray.
+
+\subsection{How one pixel is rendered}
+
+For each pixel we shoot a ray \emph{backwards} from the camera and integrate \eqref{eq:geodesic}
+with RK4. The step size is adaptive: about $0.05\,r$, so steps are small near the black hole and
+large far away. The camera is a static observer, so the viewing direction is corrected by a factor
+$\sqrt{1-1/r}$. A ray ends in one of three ways:
+\begin{itemize}
+\item It falls into the horizon ($r < 1$): the pixel is black (the shadow).
+\item It crosses the disk plane between $r = 3$ and $r = 12$: we add the disk color. The disk is
+partly transparent, so one ray can collect color from several crossings.
+\item It escapes: we look up the star background in its final direction.
+\end{itemize}
+The disk temperature follows the thin-disk model of Shakura and Sunyaev~\cite{shakura1973}, and we
+add Doppler beaming and gravitational redshift, so the side of the disk moving toward the camera
+looks brighter. Gravitational lensing does not need any special code. It happens automatically
+because the rays bend. \Cref{fig:views} shows the result.
+
+\subsection{Why the GPU helps}
+
+Each ray needs on average 83 RK4 steps (up to about 300 near the photon sphere). Each RK4 step
+evaluates \eqref{eq:geodesic} four times, and each evaluation needs a square root and a division.
+So the work is almost only floating-point math, with very little memory traffic: one frame writes
+only 3.7~MB of pixels. This means the kernel is \emph{compute bound}, and the GPU's many cores can
+be used fully.
+
+\begin{figure*}[t]
+\centering
+\subfloat[default]{\includegraphics[width=0.193\textwidth]{figures/view_default.png}}\hfill
+\subfloat[close-up]{\includegraphics[width=0.193\textwidth]{figures/view_close-up.png}}\hfill
+\subfloat[edge-on]{\includegraphics[width=0.193\textwidth]{figures/view_edge-on.png}}\hfill
+\subfloat[top-down]{\includegraphics[width=0.193\textwidth]{figures/view_top-down.png}}\hfill
+\subfloat[far]{\includegraphics[width=0.193\textwidth]{figures/view_far.png}}
+\caption{The five test views rendered by the optimized GPU kernel. The bent shape of the disk
+above and below the shadow is gravitational lensing: we see the back and the underside of the disk.
+The bright side of the disk is moving toward the camera (Doppler beaming).}
+\label{fig:views}
+\end{figure*}
+
+%=====================================================================
+\section{Implementation}
+
+All physics is in one header file, \texttt{physics.h}. Every function in it is marked
+\texttt{\_\_host\_\_ \_\_device\_\_}, so the CPU versions and all GPU kernels call exactly the same
+\texttt{trace\_pixel()} function. This makes the comparison fair and lets us compare images
+directly. We also made these functions \texttt{static}, because the same header is compiled with
+different math flags in different files (strict for the reference, fast-math for the benchmark
+versions). With plain \texttt{inline}, the linker could keep only one copy for the whole program.
+
+\subsection{Baseline kernel}
+
+The baseline is a direct port of the CPU loop: \textbf{one thread per pixel}. It uses a 1D grid of
+256-thread blocks over the row-major pixel index, so each warp traces 32 neighboring pixels in one
+row. The rays don't interact, so no shared memory or synchronization is needed. The baseline is
+compiled with the default (IEEE-accurate) math, and the finished image is copied back into normal
+(pageable) host memory for display.
+
+\subsection{Optimization 1: Fast-math intrinsics}
+
+The inner loop needs a square root and a division in every acceleration evaluation, plus two more
+square roots and a division for the step size. In IEEE mode, \texttt{nvcc} cannot use the GPU's fast
+hardware instructions for these, because they are not exactly rounded. Instead it generates a
+longer instruction sequence with an extra branch to a ``slow path'' for special cases. We compile
+the optimized kernels with \texttt{--use\_fast\_math}. Then square roots and divisions become single
+instructions on the special function unit (MUFU), and \texttt{expf}, \texttt{logf} and \texttt{powf}
+become their fast versions~\cite{cudaguide}. The cost is a small loss of accuracy, which we check
+in \Cref{sec:correctness}.
+
+\subsection{Optimization 2: 2D warp tiles}
+
+The 32 threads of a warp run in lockstep, so a warp is only as fast as its slowest ray. Rays that
+pass close to the black hole need many more steps than rays that go straight to the background.
+In the baseline, a warp is a $32\times1$ strip of pixels. We changed the mapping so that each warp
+traces a compact $8\times4$ tile instead (\Cref{lst:tiles}). Pixels that are close to each other in
+2D have more similar ray paths, so the threads in a warp finish at more similar times and fewer
+threads sit idle.
+
+\begin{lstlisting}[caption={Thread-to-pixel mapping of the optimized kernel. A 256-thread block
+covers $16\times16$ pixels, and each of its 8 warps traces an $8\times4$ tile.},label={lst:tiles},
+captionpos=b]
+int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+int x = blockIdx.x*16 + (warp & 1)*8 + (lane & 7);
+int y = blockIdx.y*16 + (warp >> 1)*4 + (lane >> 3);
+if (x < p.width && y < p.height)
+    out[y*p.width + x] = trace_pixel(x, y, p);
+\end{lstlisting}
+
+\subsection{Optimization 3: Pinned host memory}
+
+After the kernel, the image is copied back to the host. When the destination is normal pageable
+memory, the driver has to copy it through a hidden page-locked buffer first. We allocate the
+optimized version's image buffer with \texttt{cudaMallocHost}, so the GPU can write it directly with
+DMA~\cite{cudabest}. This only affects the copy, not the kernel.
+
+We kept every step as a separate version that can be selected at run time
+(\texttt{gpu-baseline} $\rightarrow$ \texttt{gpu-fastmath} $\rightarrow$ \texttt{gpu-tiled}
+$\rightarrow$ \texttt{gpu}), so the effect of each optimization can be measured on its own.
+
+\subsection{CPU versions}
+
+For comparison, the same \texttt{trace\_pixel()} runs on the CPU, either on one thread or on all
+threads with OpenMP~\cite{openmp}. We use \texttt{schedule(dynamic,4)}, because rows through the
+middle of the image are much more expensive than rows of empty sky. The CPU benchmark version is
+compiled with \texttt{-O3 -march=native -ffast-math}, similar to the GPU fast-math setting.
+
+%=====================================================================
+\section{Experimental Setup}
+
+\subsection{Hardware and software}
+
+The GPU is an NVIDIA GeForce GTX~1050 (Pascal, compute capability 6.1, 5 SMs, 640 CUDA cores,
+2~GB). It is about 32$\times$ slower in double precision than in single precision, so the whole
+renderer uses \texttt{float}. The CPU is an Intel Core i7-14700K (8 performance cores + 12
+efficiency cores, 28 threads). We used Ubuntu Linux, NVIDIA driver 580, CUDA 12.4 and
+\texttt{g++-13} (CUDA 12.4 does not support the system's default gcc 15).
+
+\subsection{Test inputs}
+
+The program needs no input files. The input is the camera view and the image size. We use five
+fixed camera views (\Cref{fig:views}): \emph{default} (the benchmark view), \emph{close-up} (strong
+lensing everywhere, the heaviest view), \emph{edge-on} (almost in the disk plane),
+\emph{top-down} (disk seen face-on) and \emph{far} (mostly sky, the cheapest view). We test five
+image sizes: 640$\times$360, 1280$\times$720, 1920$\times$1080, 2560$\times$1440 and
+3840$\times$2160. The disk animation is frozen and the maximum number of steps is 400 in all tests,
+so every run renders exactly the same scene.
+
+\subsection{Correctness checks}
+\label{sec:correctness_method}
+
+We check correctness at two levels. First, \textbf{physics tests} compare the integrator with exact
+results from general relativity, computed in double precision. Second, every GPU version is compared
+pixel by pixel with a \textbf{trusted reference}: the same \texttt{physics.h} compiled for the CPU
+with strict IEEE math (\texttt{-fno-fast-math -ffp-contract=off}, so no approximations and no
+fused multiply-add).
+
+We do not expect identical images. Fast-math rounds differently, and rays that pass right next to
+the photon sphere are chaotic: a difference in the last bit can decide whether a ray escapes or falls
+in. So we use this tolerance: the mean absolute difference must be below 0.5/255, \emph{and} fewer
+than 0.5\% of pixels may differ by more than 8/255 in any color channel.
+
+\subsection{Timing method}
+
+All benchmarks run headless (no window) with the same settings for every version. We first run
+warm-up frames that are not counted (5 on the GPU, 1 on the CPU). Then we time 200 frames for each
+GPU version, 20 for the multi-threaded CPU and 3 for the single-threaded CPU (one frame can take 5~s).
+We report the median. We measure two GPU times:
+\begin{itemize}
+\item \textbf{Kernel time}: measured with CUDA events right before and after the kernel. It does
+\emph{not} include any data transfer.
+\item \textbf{Frame time}: the kernel \emph{plus} the device-to-host copy of the finished image.
+This is the fair number to compare with the CPU.
+\end{itemize}
+There is no host-to-device copy, because the scene parameters (about 100 bytes) are passed directly
+as a kernel argument. For profiling we used \texttt{nvprof}, the compiled machine code (SASS),
+the compiler's register report, and our own warp statistics (\Cref{sec:profiling}). All results can
+be reproduced with \texttt{make test}, \texttt{make bench} and \texttt{make profile}.
+
+%=====================================================================
+\section{Results}
+
+\subsection{Correctness}
+\label{sec:correctness}
+
+All physics tests pass. For example, the critical impact parameter (the edge of the shadow) is
+$3\sqrt{3}/2 = 2.59808$ in theory, and we measured 2.59807. The light bending angle matches the exact
+integral within 0.1\% for impact parameters from 4 to 100. The size of the shadow seen from distance
+20 and 6 matches the theory to six decimal places. The integrator is also checked against the photon
+sphere orbit, conservation of $h$, and Einstein's weak-field limit $2r_s/b$.
+
+\Cref{tab:correctness} shows the image comparison. All 4 GPU versions and the CPU benchmark version
+pass on all 5 views (25 out of 25). The largest error is in the close-up view, where 3 pixels out of
+230,400 (0.001\%) differ by more than 8/255. We traced the rays of all pixels that differ by more than 8/255 (4 pixels in all views together).
+Every one of them passes very close to the photon sphere (closest approach $r = 1.51$--$1.62$) and has
+an impact parameter within 0.8\% of the critical value 2.598. These are exactly the chaotic rays we
+expected. \texttt{compute-sanitizer} reports
+no memory errors for any kernel.
+
+\begin{table}[t]
+\caption{Image difference vs.\ the strict CPU reference (640$\times$360): mean and max absolute
+difference per channel (out of 255) and the number of pixels with a difference above 8. Tolerance:
+mean $<$ 0.5 and fewer than 0.5\% of pixels (1152) above 8. All pass.}
+\label{tab:correctness}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+& \multicolumn{3}{c}{GPU baseline} & \multicolumn{3}{c}{GPU optimized} \\
+\cmidrule(lr){2-4}\cmidrule(l){5-7}
+View & mean & max & $>$8 & mean & max & $>$8 \\
+\midrule
+default  & 0.0002 & 1  & 0 & 0.0004 & 4   & 0 \\
+close-up & 0.0006 & 39 & 2 & 0.0011 & 135 & 3 \\
+edge-on  & 0.0004 & 27 & 1 & 0.0005 & 29  & 1 \\
+top-down & 0.0002 & 1  & 0 & 0.0003 & 5   & 0 \\
+far      & 0.0003 & 5  & 0 & 0.0004 & 3   & 0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Effect of each optimization}
+
+\Cref{tab:ablation} shows the kernel time after each optimization at all five sizes, and
+\Cref{fig:speedup} shows the speedup over the baseline. Fast-math gives by far the biggest gain:
+the kernel becomes 2.05--2.13$\times$ faster at every size. The warp tiles give another 2.7--10\%.
+The gain is largest at 360p (10\%) and in the heavy close-up view at 720p (11.13 $\rightarrow$
+10.31~ms, 7.4\%), and smaller (2.7--4.3\%) in the default view at larger sizes. Pinned memory
+reduces the copy time at 720p from 0.431 to 0.286~ms (34\% less). In total, the full frame is
+\textbf{2.08--2.32$\times$ faster} than the baseline at every size.
+
+The timings are stable. At 720p, the standard deviation of the optimized frame time over 200 frames
+is 0.22~ms (2.5\% of the mean).
+
+\begin{table}[t]
+\caption{Median GPU time (ms) after each optimization step, default view. ``Kernel'' excludes
+transfers. ``Frame'' includes the device-to-host copy of the image.}
+\label{tab:ablation}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+& \multicolumn{3}{c}{Kernel} & \multicolumn{3}{c}{Frame} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Size & base & +fast & +tiles & base & opt. & copy\,$\downarrow$ & speedup \\
+\midrule
+360p  & 4.89   & 2.30  & 2.07  & 5.04   & 2.18  & 0.08 & 2.32$\times$ \\
+720p  & 18.00  & 8.59  & 8.28  & 18.44  & 8.60  & 0.29 & 2.14$\times$ \\
+1080p & 39.31  & 18.67 & 17.87 & 40.20  & 18.50 & 0.64 & 2.17$\times$ \\
+1440p & 67.43  & 32.49 & 31.56 & 69.01  & 32.90 & 1.10 & 2.10$\times$ \\
+4K    & 149.34 & 72.68 & 70.72 & 152.76 & 73.47 & 2.47 & 2.08$\times$ \\
+\midrule
+\multicolumn{8}{@{}l}{close-up view, 720p:}\\
+720p  & 23.53  & 11.13 & 10.31 & 23.96  & 10.68 & 0.28 & 2.24$\times$ \\
+\bottomrule
+\multicolumn{8}{@{}l}{\scriptsize copy\,$\downarrow$ = device-to-host copy with pinned memory (ms).}
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/speedup_optimizations.png}
+\caption{Speedup of each optimization step over the GPU baseline, for five image sizes (default
+view). Fast-math gives about 2.1$\times$, and the warp tiles add a few percent. The blue line is the
+full frame time (including the copy) of the final optimized version.}
+\label{fig:speedup}
+\end{figure}
+
+\subsection{GPU vs.\ CPU}
+
+\Cref{fig:runtime} and \Cref{tab:cpugpu} compare the GPU with the CPU. All versions scale almost
+linearly with the number of pixels, as expected for one independent ray per pixel. At 720p, the
+optimized GPU is about 250$\times$ faster than one CPU thread, but this is not a fair comparison.
+Against all 28 CPU threads, the GPU is \textbf{12.2--13.3$\times$} faster. We think this is still a
+good result, because the GTX~1050 is a low-end GPU from 2016 and the i7-14700K is a high-end CPU from
+2023. The multi-threaded CPU is only about 20$\times$ faster than one thread (not 28$\times$),
+because the CPU mixes fast and slow cores and lowers its clock when all cores are busy. In the
+interactive window at 720p, the optimized GPU version runs at about 106~FPS.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/runtime_vs_size.png}
+\caption{Median frame time vs.\ image size (log--log). GPU times include the device-to-host copy.
+The single-thread CPU was only run up to 1080p (5~s per frame).}
+\label{fig:runtime}
+\end{figure}
+
+\begin{table}[t]
+\caption{Frames per second (full frame, including the copy), default view.}
+\label{tab:cpugpu}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Size & CPU 1T & CPU 28T & GPU base & GPU opt. & opt./28T \\
+\midrule
+360p  & 1.84 & 34.6 & 198.7 & 461.3 & 13.3$\times$ \\
+720p  & 0.46 & 9.3  & 53.5  & 115.4 & 12.5$\times$ \\
+1080p & 0.21 & 4.4  & 24.9  & 53.2  & 12.2$\times$ \\
+1440p & --   & 2.4  & 14.5  & 30.4  & 12.4$\times$ \\
+4K    & --   & --   & 6.5   & 13.6  & --  \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%=====================================================================
+\section{Analysis with Profiling}
+\label{sec:profiling}
+
+\subsection{Available profiling tools}
+
+Profiling our GPU was harder than we expected. Nsight Compute no longer supports Pascal GPUs, the
+Nsight Systems package on our system could not import its traces, and the driver only allows
+hardware counters for the root user, which we did not have. So we combined the tools that did work:
+the \texttt{nvprof} timeline, the SASS machine code (\texttt{cuobjdump}), the compiler's register
+report, the CUDA occupancy API, and our own warp statistics. We also wrote a script that collects the
+hardware counters with \texttt{nvprof} for anyone who has root access.
+
+\subsection{Where the time goes}
+
+The \texttt{nvprof} timeline at 720p shows that the kernel takes 96--98\% of the GPU time in every
+version. The rest is the device-to-host copy (346~$\mu$s pageable, 274~$\mu$s pinned). So the
+kernel itself is the bottleneck, and the copy is only a small part of the frame.
+
+\subsection{Why fast-math helps: fewer instructions}
+
+\Cref{tab:sass} shows the instruction mix of the compiled kernels. The baseline has 2618
+instructions, and the optimized kernel has only 1093, which is 2.4$\times$ fewer. The number of
+branch and reconvergence instructions drops from 368 to 38. These branches come from the slow paths
+of the precise square roots and divisions. The 2.4$\times$ fewer instructions match the measured
+2.1$\times$ speedup quite well, which supports our explanation. (These are counts in the binary, not
+executed instructions, but most of the code is inside the RK4 loop.)
+
+\begin{table}[t]
+\caption{Static instruction mix of the compiled kernels (SASS, sm\_61) and resources per thread.}
+\label{tab:sass}
+\centering
+\footnotesize
+\begin{tabular}{@{}lrr@{}}
+\toprule
+& Baseline & Optimized \\
+\midrule
+Total instructions              & 2618 & 1093 \\
+FP32 arithmetic (FADD/FMUL/FFMA) & 997  & 370  \\
+Special function unit (MUFU)    & 65   & 60   \\
+Branch / reconvergence          & 368  & 38   \\
+Integer / logic                 & 737  & 472  \\
+\midrule
+Registers per thread            & 53   & 39   \\
+Theoretical occupancy           & 50\% & 75\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Is occupancy the reason? An experiment}
+
+Fast-math also reduced the registers per thread from 53 to 39, which raised the theoretical occupancy
+from 50\% to 75\%. Maybe the speedup comes from occupancy and not from fewer instructions? To test
+this, we rebuilt the optimized kernel with \texttt{-maxrregcount=32}, which gives 100\% occupancy.
+The kernel became slightly \emph{slower} (8.05 $\rightarrow$ 8.28~ms at 720p). So more active warps
+do not help. This makes sense for a compute-bound kernel with almost no memory access: there is
+little memory latency to hide, and the limit is how many instructions the SMs can execute. This is
+why reducing the number of instructions was the right optimization.
+
+\subsection{Why the warp tiles help: less divergence}
+
+To measure divergence, we counted the RK4 steps of every ray on the CPU (same code) and computed the
+SIMT efficiency of each mapping, which is the useful steps divided by 32 times the slowest ray in each
+warp (\Cref{tab:simt}). With $8\times4$ tiles, the efficiency goes up in both views, and the gain is
+larger in the close-up view, where ray lengths vary more. This matches the timing results: the tiles
+helped more in the close-up view (7.4\%) than in the default view at the same size (3.6\%). The
+throughput of the GPU went from 4.4 to 9.5 billion RK4 steps per second in the default view.
+
+\begin{table}[t]
+\caption{SIMT efficiency of the two thread mappings and GPU throughput (720p).}
+\label{tab:simt}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+View & steps/ray & $32\times1$ warps & $8\times4$ warps & G steps/s (base$\rightarrow$opt.) \\
+\midrule
+default  & 83.1  & 96.90\% & 98.91\% & 4.37 $\rightarrow$ 9.52 \\
+close-up & 103.4 & 94.70\% & 98.13\% & 4.08 $\rightarrow$ 9.23 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Limitations}
+
+Our work has some limitations. First, we could not collect hardware counters, so our profiling
+evidence is indirect (static instruction counts and our own divergence measurements). Second, the
+image is still copied to the CPU and uploaded to OpenGL every frame. CUDA--OpenGL interop would
+remove this copy, but it is only about 3\% of the frame time. Third, our CPU version is plain scalar
+C++ without hand-written SIMD, so a better CPU version could narrow the 12.5$\times$ gap. Finally,
+the warp tiles only reduce divergence that comes from neighboring pixels. Rays near the photon sphere
+still need many more steps than others. Sorting rays by expected length, or a cheaper integrator with
+error control, could help further. We also only model non-rotating black holes.
+
+%=====================================================================
+\section{Conclusion}
+
+We built a real-time black hole renderer in CUDA and showed that even a low-end GPU can do
+relativistic ray tracing at over 100~FPS at 720p. Compared with a straightforward baseline kernel,
+our optimized version is 2.08--2.32$\times$ faster across five image sizes, and it is about
+12.5$\times$ faster than a modern 28-thread CPU running the same code. Every GPU version passed our
+correctness check against a strict CPU reference on five views.
+
+The most important thing we learned is that the obvious explanation is not always the right one. We
+expected occupancy or memory to matter, but the profiling and the occupancy experiment showed that
+our kernel is limited by the number of instructions, and that precise math was the main cost. We also
+learned that a fair benchmark needs care: reporting ``250$\times$ faster than the CPU'' would have
+been misleading, because the honest number against the whole CPU is about 12$\times$.
+
+\section*{Team Contributions}
+
+\textbf{Srisuphadith Rattanaprasert}: physics model and integrator, scene shading, physics tests,
+strict CPU reference and the image correctness check.
+\textbf{Phubordin Ramsiri}: baseline and optimized CUDA kernels (fast-math, warp tiles), build
+system, profiling (SASS analysis, warp statistics, occupancy experiment).
+\textbf{Adisorn Parama}: CUDA host code (memory, CUDA event timing, pinned memory), CPU version with
+OpenMP, interactive application, benchmark scripts and plots.
+
+\section*{Acknowledgment}
+\textbf{AI assistance.} We used an AI coding assistant (Claude Code, Anthropic) to write code, run
+tests, and help write the documentation and this report. The team defined the project goals and what
+to test and measure, reviewed the code and results, and is responsible for all content.
+The blackbody color approximation is based on Helland~\cite{helland2012}, and the integer hash used
+for the star field is the ``lowbias32'' function by Wellons~\cite{wellons2018}.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
