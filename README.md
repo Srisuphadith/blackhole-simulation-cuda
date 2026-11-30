@@ -17,15 +17,15 @@ version, while making sure every version produces the same image.
 
 ## Team members and contributions
 
-| Member | Role | Main work |
+| Member | Role | Responsible for |
 |---|---|---|
 | Srisuphadith Rattanaprasert (66070501052) | Physics and correctness | Geodesic integrator and scene shading (`src/physics.h`), physics tests against general relativity (`tests/`), strict CPU reference renderer (`src/render_ref.cpp`), the `--compare` correctness check on 5 views |
-| Phubordin Ramsiri (66070501041) | CUDA kernels and profiling | Baseline and optimized kernels (`src/kernel_*.cu`, `src/kernels.h`): fast-math and 8×4 warp tiles, Makefile, profiling (`scripts/profile.sh`, `sass_stats.py`, `--warp-stats`, occupancy experiment) |
-| Adisorn Parama (66070501060) | CUDA host side, CPU version, app and benchmarking | CUDA host code (`src/render_cuda.cu`): device memory, cudaEvent timing, pinned-memory optimization; OpenMP CPU renderer (`src/render_cpu.cpp`), interactive window and controls, camera and test views (`src/camera.h`), benchmark harness (`--bench`, `scripts/bench.sh`, `summary.py`, `plot.py`) |
+| Phubordin Ramsiri (66070501041) | CUDA kernels and profiling | Baseline and optimized kernels (`src/kernel_*.cu`, `src/kernels.h`): fast-math and 8×4 warp tiles, Makefile, profiling (`scripts/profile.sh`, `sass_stats.py`, `--warp-stats`, occupancy experiment, `profile_metrics.sh`) |
+| Adisorn Parama (66070501060) | CUDA host side, CPU version, app and benchmarking | CUDA host code (`src/render_cuda.cu`): device memory, cudaEvent timing, pinned-memory optimization; OpenMP CPU renderer (`src/render_cpu.cpp`), interactive window and controls, camera and test views (`src/camera.h`), benchmark harness (`--bench`, `scripts/bench.sh`, `summary.py`, `plot.py`, `report_figures.sh`) |
 
-Each member wrote up their own part in detail: [docs/team.md](docs/team.md),
-[member 1](docs/member1-physics.md), [member 2](docs/member2-gpu-optimization.md),
-[member 3](docs/member3-cpu-app-benchmark.md).
+Each member's part is explained in detail (with the AI assistance noted below): [docs/team.md](docs/team.md),
+[member 1](docs/member1-66070501052-physics.md), [member 2](docs/member2-66070501041-gpu-optimization.md),
+[member 3](docs/member3-66070501060-cpu-app-benchmark.md).
 
 ---
 
@@ -86,14 +86,15 @@ In the interactive window at 1280×720 (with OpenGL display) the optimized GPU v
 - GPU: NVIDIA GeForce GTX 1050, 2 GB (Pascal, compute capability 6.1, 5 SMs, 640 CUDA cores)
 - CPU: Intel Core i7-14700K (8 P-cores + 12 E-cores, 28 threads)
 
-Any NVIDIA GPU should work. For a newer GPU, change `ARCH` in the Makefile (e.g. `make ARCH=sm_86`).
+Other NVIDIA GPUs should work by setting their architecture, e.g. `make ARCH=sm_86` (we only tested
+the GTX 1050).
 
 **Software**
 - Linux (tested on Ubuntu with Wayland/XWayland), NVIDIA driver 580
 - CUDA Toolkit 12.4 (`nvcc`, `nvprof`, `cuobjdump`, `compute-sanitizer`)
 - `g++-13`: CUDA 12.4 does not support gcc 15, so the Makefile uses g++-13 as the host compiler
 - Xlib + GLX + OpenGL (`libx11-dev`, `libgl-dev`), OpenMP (`libgomp`). No GLFW/GLEW needed.
-- Python 3 with `matplotlib` (only for the tables and plots)
+- Python 3 with `matplotlib` (tables and plots) and `Pillow` (report figures)
 
 ## Build and run
 
@@ -251,8 +252,9 @@ goes from 0.431 to 0.286 ms. This is small next to the kernel, but it is free.
   75% to 100%, but the kernel gets *slower* (8.05 → 8.28 ms). This tells us the kernel is limited by
   instruction throughput, not by memory latency, so more warps don't help
   ([results/profile/occupancy_experiment.txt](results/profile/occupancy_experiment.txt)).
-- **Block shape in the 1D/2D mapping** (256×1, 16×8, 8×4 blocks): differences within ~5%, smaller
-  than the effect of the warp tiles above.
+- **Block shape.** In an early experiment (before the final kernels; not part of the scripts in this
+  repo) we tried 256×1, 16×8 and 8×4 blocks and saw differences of only a few percent, so we focused on
+  the warp-tile mapping instead.
 
 ---
 
@@ -261,11 +263,13 @@ goes from 0.431 to 0.286 ms. This is small next to the kernel, but it is free.
 Everything is in [results/profile/](results/profile/) and can be regenerated with `make profile`.
 
 **Profiling tools available on our machine:** Nsight Compute (`ncu`) no longer supports Pascal GPUs,
-and the Nsight Systems package on our system cannot import its traces. The NVIDIA driver also limits
-hardware counters to root (`RmProfilingAdminOnly=1`), and we don't have root on the lab machine. So
-we used `nvprof` timelines, the compiled machine code (SASS), compiler reports and our own
-instrumentation. With root, `sudo ./scripts/profile_metrics.sh` collects hardware counters
-(achieved occupancy, warp execution efficiency, IPC, ...) with nvprof.
+and the Nsight Systems package on our system cannot import its traces. We also tried to read
+hardware counters (achieved occupancy, warp execution efficiency, IPC, ...) with `nvprof --metrics`
+([scripts/profile_metrics.sh](scripts/profile_metrics.sh)). It fails with
+`Internal profiling error 4211:27` both as a normal user and as root, so nvprof's counter collection
+does not work with our GTX 1050 + driver 580 setup (the error logs are kept in
+`results/profile/nvprof_metrics_*.txt`). So we used `nvprof` timelines, the compiled machine code
+(SASS), compiler reports and our own instrumentation instead.
 
 **1. nvprof timeline** (1280×720, 22 launches each, [nvprof_*.txt](results/profile/)): the kernel is
 96–98% of GPU time for every variant. Average kernel time under the profiler: baseline 17.56 ms →
@@ -347,7 +351,8 @@ marked `BH_HD` (`__host__ __device__` for nvcc), so the CPU and GPU run exactly 
 
 - The image is copied back to the CPU and uploaded to OpenGL every frame. CUDA–OpenGL interop
   would remove the copy (~0.3 ms per frame at 720p).
-- Hardware counters could not be collected without root (see Profiling).
+- Hardware counters could not be collected: `nvprof --metrics` fails on our GPU/driver even as root
+  (see Profiling).
 - The CPU version is plain scalar C++. Hand-written AVX2 would make the CPU comparison fairer.
 - Possible further GPU work: a cheaper integrator with error control (fewer steps per ray), and
   sorting/regrouping rays by expected length to reduce divergence further.

@@ -52,7 +52,7 @@ We built a real-time renderer that shows what a non-rotating (Schwarzschild) bla
 accretion disk looks like. For every pixel, it follows a light ray along its curved path through
 spacetime using a fourth-order Runge--Kutta (RK4) integrator. This needs about 77 million
 integration steps for one 1280$\times$720 frame, but every ray is independent, so the problem
-fits a GPU very well. We wrote a straightforward baseline CUDA kernel and then improved it in
+fits a GPU very well. We started from a straightforward baseline CUDA kernel and improved it in
 three steps: fast-math intrinsics, a 2D warp-tile thread mapping, and pinned host memory. On an
 NVIDIA GTX~1050, the optimized version is 2.08--2.32$\times$ faster than the baseline across five
 image sizes (360p to 4K). At 720p it renders a frame in 8.6~ms (115~FPS), which is about
@@ -409,11 +409,13 @@ Size & CPU 1T & CPU 28T & GPU base & GPU opt. & opt./28T \\
 \subsection{Available profiling tools}
 
 Profiling our GPU was harder than we expected. Nsight Compute no longer supports Pascal GPUs, the
-Nsight Systems package on our system could not import its traces, and the driver only allows
-hardware counters for the root user, which we did not have. So we combined the tools that did work:
+Nsight Systems package on our system could not import its traces, and \texttt{nvprof} could not read
+hardware counters: it failed with an internal error (4211:27) both as a normal user and as root, so its
+counter collection does not seem to work with our GPU and driver (version 580). So we combined the tools
+that did work:
 the \texttt{nvprof} timeline, the SASS machine code (\texttt{cuobjdump}), the compiler's register
-report, the CUDA occupancy API, and our own warp statistics. We also wrote a script that collects the
-hardware counters with \texttt{nvprof} for anyone who has root access.
+report, the CUDA occupancy API, and our own warp statistics. The script we used for the counter
+attempt and its error logs are in the repository.
 
 \subsection{Where the time goes}
 

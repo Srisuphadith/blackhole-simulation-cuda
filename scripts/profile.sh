@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Collect profiling evidence for every GPU variant -> results/profile/
 #
-# What works on our machine without root (GTX 1050 = Pascal sm_61):
+# What works on our machine (GTX 1050 = Pascal sm_61):
 #   - nvprof timeline (--print-gpu-summary): kernel and memcpy times measured by the CUDA profiler
 #   - ptxas register usage, SASS instruction mix (cuobjdump), --warp-stats (SIMT efficiency)
 # Not available: Nsight Compute (ncu) dropped Pascal support; nsys report import is broken in the
-# Ubuntu package; nvprof hardware counters need root (RmProfilingAdminOnly=1).
-# For hardware counters run:  sudo ./scripts/profile_metrics.sh
+# Ubuntu package; nvprof hardware counters (--metrics) fail with "Internal profiling error 4211:27"
+# on our GTX 1050 + driver 580, even as root (see scripts/profile_metrics.sh and its logs).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 BIN=./build/blackhole

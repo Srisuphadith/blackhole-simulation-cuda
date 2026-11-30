@@ -7,11 +7,15 @@
 [scripts/occupancy_experiment.sh](../scripts/occupancy_experiment.sh),
 [scripts/profile_metrics.sh](../scripts/profile_metrics.sh), and `--warp-stats` in `src/main.cpp`
 
-## My job in one sentence
+> **How this part was made:** the code and this write-up were developed with an AI coding assistant
+> (see *AI assistance* in the [README](../README.md#credits-and-references)). My role was to decide what
+> this part should do, review the code and the results, and be able to explain it.
 
-I wrote the GPU kernels: first a simple baseline kernel, then an optimized kernel that is **2.1×
-faster**, and I collected profiler evidence that explains *why* it is faster. (The host side,
-memory and copies, timing and the pinned-memory optimization, was done by Adisorn, Member 3.)
+## My part in one sentence
+
+I was responsible for the GPU kernels: first a simple baseline kernel, then an optimized kernel that is **2.1×
+faster**, and the profiler evidence that explains *why* it is faster. (The host side,
+memory and copies, timing and the pinned-memory optimization, is Adisorn's part, Member 3.)
 
 ---
 
@@ -45,7 +49,7 @@ normal (pageable) memory. **18.00 ms per frame at 720p.**
 
 ## 4. The optimizations
 
-I added them one at a time and kept each step as its own selectable version (`gpu-fastmath` →
+They were added one at a time, and each step is kept as its own selectable version (`gpu-fastmath` →
 `gpu-tiled` → `gpu`), so each effect can be measured on its own.
 
 ### Optimization 1 — fast-math intrinsics (the big one: 18.00 → 8.59 ms, 2.1×)
@@ -60,7 +64,7 @@ path" branch for special cases.
 `--use_fast_math`. Then `sqrtf` and `/` become single instructions on the **special function unit
 (MUFU)**, and `expf/logf/powf` become the fast `__expf/__logf/__powf`.
 
-**Evidence:** I counted the instructions in the compiled GPU machine code (SASS) with my
+**Evidence:** we counted the instructions in the compiled GPU machine code (SASS) with
 `sass_stats.py`:
 
 | | Baseline | Optimized |
@@ -103,8 +107,8 @@ The gain is bigger where ray lengths vary more (close-up), which is what the the
 
 ### Optimization 3 — pinned host memory (by Member 3)
 
-Adisorn added the third step on the host side: copying the image into pinned memory instead of
-normal memory (copy 0.431 → 0.286 ms). See [Member 3's write-up](member3-cpu-app-benchmark.md).
+The third step is on the host side and is Adisorn's part: copying the image into pinned memory instead
+of normal memory (copy 0.431 → 0.286 ms). See [Member 3's write-up](member3-66070501060-cpu-app-benchmark.md).
 
 ### Total: 2.14× at 720p, 2.08–2.32× across all 5 image sizes (frame time including the copy)
 
@@ -112,30 +116,34 @@ normal memory (copy 0.431 → 0.286 ms). See [Member 3's write-up](member3-cpu-a
 
 Occupancy is how many warps an SM keeps ready at once. The baseline gets 50% because it uses 53
 registers, and the optimized kernel gets 75%. Could the speedup come from occupancy instead of fewer
-instructions? I tested it ([occupancy_experiment.sh](../scripts/occupancy_experiment.sh)): capping
+instructions? We tested it ([occupancy_experiment.sh](../scripts/occupancy_experiment.sh)): capping
 registers at 32 gives **100% occupancy but is slower** (8.05 → 8.28 ms). So the kernel is limited by
 instruction throughput, not by waiting for memory, and the gain really comes from doing less work per
 step.
 
-I also tried different block shapes (256×1, 16×8, 8×4). They were within ~5% of each other, smaller
-than the warp-tile effect.
+In an early experiment (before the final kernels; not part of the scripts in the repo) we also tried
+different block shapes (256×1, 16×8, 8×4). They differed by only a few percent, so we focused on the
+warp-tile mapping instead.
 
-## 6. Profiling: what I could and couldn't use
+## 6. Profiling: what we could and couldn't use
 
 | Tool | Status on our GTX 1050 |
 |---|---|
 | Nsight Compute (`ncu`) | ✗ no longer supports Pascal GPUs ("No kernels were profiled") |
 | Nsight Systems (`nsys`) | ✗ the Ubuntu package is missing its report importer |
-| `nvprof` hardware counters | ✗ need root (driver setting `RmProfilingAdminOnly=1`) |
+| `nvprof` hardware counters | ✗ `Internal profiling error 4211:27`, as a normal user **and** as root |
 | `nvprof` timeline | ✓ kernel and memcpy times |
 | `cuobjdump -sass`, ptxas `-v` | ✓ instruction mix, registers |
 | `cudaOccupancyMaxActiveBlocksPerMultiprocessor` | ✓ theoretical occupancy |
 | Our own `--warp-stats` | ✓ SIMT efficiency, ray-steps per second |
 | `compute-sanitizer` | ✓ 0 memory errors in all 4 kernels |
 
-Because some tools were blocked, I combined the ones that work. `make profile` collects everything
-into `results/profile/`. If someone has root, `sudo ./scripts/profile_metrics.sh` collects hardware
-counters (achieved occupancy, warp execution efficiency, IPC).
+Because some tools were blocked, we combined the ones that work. `make profile` collects everything
+into `results/profile/`. We also tried hardware counters with
+[profile_metrics.sh](../scripts/profile_metrics.sh) (achieved occupancy, warp execution efficiency,
+IPC). First it failed because the driver only allows counters for root (`RmProfilingAdminOnly=1`).
+With sudo it still failed with the same internal error, so nvprof's counter collection does not work
+on our GTX 1050 + driver 580. The error logs are kept in `results/profile/nvprof_metrics_*.txt`.
 
 **nvprof timeline at 720p:** the kernel is 96–98% of GPU time in every version. Under the profiler:
 baseline 17.56 ms → fast-math 8.41 → tiled 7.99 ms. Copy: 346 µs pageable → 274 µs pinned.
@@ -150,7 +158,7 @@ baseline 17.56 ms → fast-math 8.41 → tiled 7.99 ms. Copy: 346 µs pageable �
 
 ## How my part connects to the others
 
-- I call Member 1's `trace_pixel()` without changing it. Member 1's `--compare` proves my optimized
+- The kernels call Member 1's `trace_pixel()` without changing it. Member 1's `--compare` proves my optimized
   kernels still produce a correct image.
 - Member 3's host code (`render_cuda.cu`) launches my kernels, times them with cudaEvents and copies
   the result back. Member 3's benchmark measures my kernels across 5 sizes. Member 3's `Tab` key lets us switch

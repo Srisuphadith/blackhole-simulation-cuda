@@ -18,10 +18,12 @@ ray tracing, accelerated with CUDA.
 - GPU: **GTX 1050, 2 GB, Pascal `sm_61`**, 5 SMs; CPU: i7-14700K (28 threads)
 - CUDA 12.4 from the Ubuntu package (`/usr/bin/nvcc`, headers in `/usr/include`), driver 580
 - **The host compiler must be `g++-13`** (CUDA 12.4 doesn't support gcc 15, which is the default)
-- No GLFW/GLEW/cmake and no sudo → Xlib + GLX + legacy OpenGL, plain Makefile
+- No GLFW/GLEW/cmake → Xlib + GLX + legacy OpenGL, plain Makefile. Claude cannot run sudo (no
+  password); the user can, so ask them to run root-only commands (e.g. `scripts/profile_metrics.sh`)
 - Wayland desktop with XWayland (`DISPLAY=:0`); no `xdotool`, so key presses can't be automated
 - Profiling limits: `ncu` does not support Pascal; `nsys` report import is broken (missing
-  QdstrmImporter); nvprof hardware counters need root (`RmProfilingAdminOnly=1`). What works:
+  QdstrmImporter); nvprof hardware counters (`--metrics`) fail with
+  `Internal profiling error 4211:27` even as root (tested with `scripts/profile_metrics.sh`). What works:
   `nvprof --print-gpu-summary`, `cuobjdump -sass`, ptxas `-v`, `compute-sanitizer`, `--warp-stats`.
 - Python 3 has matplotlib and Pillow (use `python3`, not `python3 -I`, which hides user site-packages)
 
@@ -82,7 +84,8 @@ make -C report       # IEEE report -> report/main.pdf (make -C report figures fi
 ## Code style
 
 - C++17; headers use `#pragma once`; every CUDA call goes through `CUDA_CHECK`
-- No dependencies other than the CUDA runtime, Xlib, GLX/OpenGL, OpenMP (+ matplotlib for plots)
+- No dependencies other than the CUDA runtime, Xlib, GLX/OpenGL, OpenMP (+ matplotlib/Pillow for
+  plots and report figures, TeX Live for the report)
 - Comments in English or Thai, identifiers in English
 - Documentation (README, docs/, CLAUDE.md) is in English, written in a simple student-project style
 

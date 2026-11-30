@@ -11,7 +11,7 @@ OUT=results/profile/occupancy_experiment.txt
 : > "$OUT"
 for regs in 0 32; do
   flag=""; [ "$regs" != 0 ] && flag="-maxrregcount=$regs"
-  nvcc -std=c++17 -O3 -arch=sm_61 -ccbin g++-13 --use_fast_math $flag -c src/kernel_optimized.cu \
+  nvcc -std=c++17 -O3 -arch=${ARCH:-sm_61} -ccbin g++-13 --use_fast_math $flag -c src/kernel_optimized.cu \
        -o "$EXP/kernel_optimized_$regs.o"
   g++-13 -o "$EXP/blackhole_$regs" build/main.o build/render_cpu.o build/render_ref.o build/render_cuda.o \
        build/kernel_baseline.o "$EXP/kernel_optimized_$regs.o" -lcudart -lX11 -lGL -fopenmp

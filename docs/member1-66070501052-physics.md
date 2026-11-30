@@ -4,10 +4,14 @@
 **My files:** [src/physics.h](../src/physics.h), [tests/test_physics.cpp](../tests/test_physics.cpp),
 [src/render_ref.cpp](../src/render_ref.cpp), and `run_compare()` in [src/main.cpp](../src/main.cpp)
 
-## My job in one sentence
+> **How this part was made:** the code and this write-up were developed with an AI coding assistant
+> (see *AI assistance* in the [README](../README.md#credits-and-references)). My role was to decide what
+> this part should do, review the code and the results, and be able to explain it.
 
-I wrote the function that answers *"what color should this pixel be?"* by following a light ray
-through the curved space around a black hole. Then I proved it is correct: first against general
+## My part in one sentence
+
+I was responsible for the function that answers *"what color should this pixel be?"* by following a light ray
+through the curved space around a black hole, and for proving it is correct: first against general
 relativity, and then by checking that every GPU version gives the same image as a trusted reference.
 
 ---
@@ -18,8 +22,8 @@ In real life, light goes from a light source into the camera. Simulating that is
 almost none of it reaches the camera. So we do it **backwards**: for every pixel we shoot one ray *out
 of* the camera and ask where it came from.
 
-Near a black hole, light doesn't travel in straight lines. So I move each ray forward in many small
-steps and bend it a little at each step. Each ray ends in one of three ways (`trace_ray()` in
+Near a black hole, light doesn't travel in straight lines. So each ray moves forward in many small
+steps and is bent a little at each step. Each ray ends in one of three ways (`trace_ray()` in
 physics.h):
 
 | What happens to the ray | Color of the pixel |
@@ -28,12 +32,12 @@ physics.h):
 | It crosses the accretion disk (the flat ring of hot gas) | Disk color. The disk is partly see-through, so one ray can collect color from several crossings. |
 | It escapes far away | Star background color from the direction it finally travels in |
 
-**Gravitational lensing comes out automatically.** I never wrote "draw the back of the disk above the
+**Gravitational lensing comes out automatically.** There is no code that says "draw the back of the disk above the
 black hole". The rays bend over the top by themselves.
 
 ## 2. The equation of motion
 
-I use units where the event horizon radius r_s = 1, so the important distances are simple numbers:
+We use units where the event horizon radius r_s = 1, so the important distances are simple numbers:
 
 | r | What is there |
 |---|---|
@@ -42,14 +46,14 @@ I use units where the event horizon radius r_s = 1, so the important distances a
 | 3 | ISCO: innermost stable orbit, where the disk starts |
 
 Light in Schwarzschild spacetime follows `u'' + u = 1.5 u²` (u = 1/r). Spherical coordinates are
-awkward on a GPU, so I used an equivalent form in plain x, y, z (`geodesic_accel()`):
+awkward on a GPU, so the code uses an equivalent form in plain x, y, z (`geodesic_accel()`):
 
 ```
 acceleration = -1.5 · h² · x / |x|⁵        h = |x × v|
 ```
 
 It looks like Newtonian gravity with an extra 1/r⁵ term that only matters close to the black hole.
-`h` (the ray's angular momentum) never changes, so I compute it once per ray.
+`h` (the ray's angular momentum) never changes, so it is computed once per ray.
 
 - **RK4 integrator** (`rk4_step()`): instead of only using the acceleration at the current point
   (Euler's method, which drifts), RK4 samples it at 4 points per step and averages them. It is much
@@ -83,7 +87,7 @@ reference could silently end up using the fast-math code.
 
 ## 4. Proof 1: the physics matches general relativity
 
-A picture that "looks like Interstellar" is not proof. My tests compare the simulation with known
+A picture that "looks like Interstellar" is not proof. The tests compare the simulation with known
 answers from general relativity ([tests/test_physics.cpp](../tests/test_physics.cpp), run with
 `make test`):
 
@@ -98,15 +102,15 @@ answers from general relativity ([tests/test_physics.cpp](../tests/test_physics.
 | Step size | Render step (0.05) vs. a 10× smaller step | — | 3.5e-4 rad |
 | Camera | Basis is orthonormal, `W` moves forward, can't enter the horizon | — | pass |
 
-**A mistake that taught me something:** my first bending test used a textbook series formula and was
-0.46% off at b = 10. I thought the integrator had a bug. When I computed the exact integral, the
+**A lesson from testing:** the first version of the bending test used a textbook series formula and was
+0.46% off at b = 10. It looked like an integrator bug. When we computed the exact integral, the
 simulation matched it to 6 decimals. The *series* was the inaccurate part. Lesson: make sure the
 reference answer is right before blaming the code.
 
 ## 5. Proof 2: every GPU version gives the right image
 
 The grading asks for GPU output to be "checked against a trusted reference … with a stated
-tolerance". This is how I set that up.
+tolerance". This is how it is set up.
 
 **The trusted reference** ([src/render_ref.cpp](../src/render_ref.cpp)) is the same `physics.h`,
 compiled for the CPU with **strict IEEE float math**: `-fno-fast-math -ffp-contract=off` (no
@@ -134,8 +138,9 @@ the ray escapes or falls in. So a handful of pixels can legitimately change, but
 
 The full table is in [results/compare.txt](../results/compare.txt). The tool also writes the GPU
 image, the reference and a ×16 amplified difference image for every view (`results/compare/`). The
-difference images are almost completely black. The 3 bad pixels in the close-up are on the photon
-ring, exactly where I expected chaotic rays.
+difference images are almost completely black. We traced the rays of all 4 pixels (in all views) that differ by more than 8/255:
+every one passes very close to the photon sphere (closest approach r = 1.51–1.62) with an impact
+parameter within 0.8% of the critical value, so they are exactly the chaotic rays we expected.
 
 ---
 

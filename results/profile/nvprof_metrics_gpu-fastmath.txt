@@ -1,0 +1,38 @@
+# run as uid=0 (root) on 2026-11-30T18:01:16+07:00
+# driver 580.178.04, Release version 12.4.127 (21)
+==59178== NVPROF is profiling process 59178, command: ./build/blackhole --bench --backend gpu-fastmath --res 640x360 --frames 1 --warmup 0
+==59178== Error: Internal profiling error 4211:27.
+backend=gpu-fastmath view=default res=640x360 steps=400 frames=1 threads=0 device="NVIDIA GeForce GTX 1050"
+  frame  mean     3.88 ms  median     3.88  p95     3.88  std   0.00  ->    257.91 FPS
+  kernel mean     3.67 ms  median     3.67  p95     3.67  std   0.00  ->    272.23 FPS
+  copy   mean    0.149 ms (pageable host memory)   registers 40  occupancy 75% (6 blocks x 256 threads per SM)
+======== Profiling result:
+No events/metrics were profiled.
+======== Error: CUDA profiling error.
+==59192== NVPROF is profiling process 59192, command: ./build/blackhole --bench --backend gpu-fastmath --res 640x360 --frames 1 --warmup 0
+==59192== Error: Internal profiling error 4211:27.
+backend=gpu-fastmath view=default res=640x360 steps=400 frames=1 threads=0 device="NVIDIA GeForce GTX 1050"
+  frame  mean     3.86 ms  median     3.86  p95     3.86  std   0.00  ->    259.08 FPS
+  kernel mean     3.66 ms  median     3.66  p95     3.66  std   0.00  ->    273.03 FPS
+  copy   mean    0.148 ms (pageable host memory)   registers 40  occupancy 75% (6 blocks x 256 threads per SM)
+======== Profiling result:
+No events/metrics were profiled.
+======== Error: CUDA profiling error.
+==59206== NVPROF is profiling process 59206, command: ./build/blackhole --bench --backend gpu-fastmath --res 640x360 --frames 1 --warmup 0
+==59206== Error: Internal profiling error 4211:27.
+backend=gpu-fastmath view=default res=640x360 steps=400 frames=1 threads=0 device="NVIDIA GeForce GTX 1050"
+  frame  mean     3.86 ms  median     3.86  p95     3.86  std   0.00  ->    258.77 FPS
+  kernel mean     3.66 ms  median     3.66  p95     3.66  std   0.00  ->    273.37 FPS
+  copy   mean    0.156 ms (pageable host memory)   registers 40  occupancy 75% (6 blocks x 256 threads per SM)
+======== Profiling result:
+No events/metrics were profiled.
+======== Error: CUDA profiling error.
+==59220== NVPROF is profiling process 59220, command: ./build/blackhole --bench --backend gpu-fastmath --res 640x360 --frames 1 --warmup 0
+==59220== Error: Internal profiling error 4211:27.
+backend=gpu-fastmath view=default res=640x360 steps=400 frames=1 threads=0 device="NVIDIA GeForce GTX 1050"
+  frame  mean     3.90 ms  median     3.90  p95     3.90  std   0.00  ->    256.41 FPS
+  kernel mean     3.69 ms  median     3.69  p95     3.69  std   0.00  ->    271.27 FPS
+  copy   mean    0.158 ms (pageable host memory)   registers 40  occupancy 75% (6 blocks x 256 threads per SM)
+======== Profiling result:
+No events/metrics were profiled.
+======== Error: CUDA profiling error.

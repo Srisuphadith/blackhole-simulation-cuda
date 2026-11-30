@@ -4,11 +4,15 @@
 **My files:** [src/render_cuda.cu](../src/render_cuda.cu), [src/render_cpu.cpp](../src/render_cpu.cpp), [src/camera.h](../src/camera.h),
 `run_interactive()` and `run_bench()` in [src/main.cpp](../src/main.cpp),
 [scripts/bench.sh](../scripts/bench.sh), [scripts/summary.py](../scripts/summary.py),
-[scripts/plot.py](../scripts/plot.py)
+[scripts/plot.py](../scripts/plot.py), [scripts/report_figures.sh](../scripts/report_figures.sh)
 
-## My job in one sentence
+> **How this part was made:** the code and this write-up were developed with an AI coding assistant
+> (see *AI assistance* in the [README](../README.md#credits-and-references)). My role was to decide what
+> this part should do, review the code and the results, and be able to explain it.
 
-I wrote the CUDA host side (GPU memory, copies, timing, and the pinned-memory optimization), the CPU
+## My part in one sentence
+
+I was responsible for the CUDA host side (GPU memory, copies, timing, and the pinned-memory optimization), the CPU
 version (single- and multi-threaded), the app you actually use (window, WASD/mouse, camera, live
 switching between versions), and the benchmark that measures how fast every version is.
 
@@ -16,7 +20,7 @@ switching between versions), and the benchmark that measures how fast every vers
 
 ## 0. The CUDA host side ([render_cuda.cu](../src/render_cuda.cu))
 
-Phubordin (Member 2) wrote the kernels, the code that runs *on* the GPU. I wrote the code that runs
+Phubordin's part (Member 2) is the kernels, the code that runs *on* the GPU. My part is the code that runs
 on the CPU and drives the GPU:
 
 - **Device memory:** the output image buffer is allocated on the GPU once with `cudaMalloc` and only
@@ -37,7 +41,7 @@ After the kernel, the image (3.7 MB at 720p) is copied back to the CPU to displa
 ("pageable") memory, the operating system may move the memory around, so the GPU can't write into it
 directly. The driver first copies into a hidden pinned buffer and then copies again on the CPU.
 
-I allocate the optimized version's image with `cudaMallocHost`, which gives **page-locked (pinned)**
+The optimized version allocates its image with `cudaMallocHost`, which gives **page-locked (pinned)**
 memory. The GPU's copy engine can then write straight into it with DMA, in one step. nvprof confirms
 it: device-to-host copy 346 µs (pageable) → 274 µs (pinned).
 
@@ -80,11 +84,11 @@ fast-math.)
 ## 2. The camera and the test views ([camera.h](../src/camera.h))
 
 The camera works like a first-person game: a position, `yaw` (turn left/right) and `pitch` (look
-up/down, limited to ±89°). From these I compute **forward**, **right** and **up** vectors, which
+up/down, limited to ±89°). From these the camera computes **forward**, **right** and **up** vectors, which
 Member 1's code uses to aim a ray through each pixel. `move()` flies along these directions and stops
 you from getting closer than r = 1.3, because flying into the horizon would break the math.
 
-I also made **5 fixed camera views**. These are the "representative inputs" for testing and
+There are also **5 fixed camera views**. These are the "representative inputs" for testing and
 benchmarking:
 
 | View | Description | Why |
@@ -101,7 +105,7 @@ benchmarking:
 
 ### A window without the usual libraries
 
-We had no admin rights to install GLFW/SDL, so I used **Xlib + GLX**, which were already on the
+We had no admin rights to install GLFW/SDL, so the app uses **Xlib + GLX**, which were already on the
 system. Each frame, the image is uploaded as an OpenGL texture and drawn as one rectangle. **VSync is
 off**, otherwise FPS would be capped at 60 and we couldn't see the real speed (~106 FPS).
 
@@ -116,33 +120,34 @@ off**, otherwise FPS would be capped at 60 and we couldn't see the real speed (~
 | `1` `2` `3` | Quality low / medium / high |
 | `Space`, `R`, `Esc` | Pause disk, reset camera, quit |
 
-Problems I solved:
-1. **Smooth movement:** I store which keys are held down and move by `speed × time since last frame`,
+Problems solved in this part:
+1. **Smooth movement:** the app stores which keys are held down and moves by `speed × time since last frame`,
    so the speed is the same at 100 FPS or 10 FPS.
 2. **Fake key releases:** X11 sends fake release/press pairs while a key is held.
    `XkbSetDetectableAutoRepeat` turns that off.
-3. **Teleporting on slow frames:** a single-thread CPU frame takes ~2 s. I cap the time step at
+3. **Teleporting on slow frames:** a single-thread CPU frame takes ~2 s. The time step is capped at
    0.1 s, so on a slow version you just move slowly.
-4. **Stuck keys:** if the window loses focus while a key is held, I clear all keys.
+4. **Stuck keys:** if the window loses focus while a key is held, all keys are cleared.
 
 **The `Tab` key is the core of the demo:** the same scene is drawn by each version in turn, so the
-audience can *see* the difference: ~106 FPS optimized GPU, ~53 FPS baseline GPU, ~9 FPS on 28 CPU
-threads, and a slideshow on 1 thread. It works because all renderers share one interface
+audience can *see* the difference: about 106 FPS for the optimized GPU (measured in the window), and
+from the benchmark about 53 FPS for the baseline GPU and 9 FPS on 28 CPU threads (a bit lower in the
+window), and a slideshow on 1 thread. It works because all renderers share one interface
 (`render.h`).
 
 ## 4. The benchmark
 
-### How I measure ([main.cpp `run_bench()`](../src/main.cpp))
+### How we measure ([main.cpp `run_bench()`](../src/main.cpp))
 
-Measuring speed fairly is easy to get wrong, so I followed these rules:
+Measuring speed fairly is easy to get wrong, so the benchmark follows these rules:
 
 1. **Same input for every version:** same camera view, same size, same 400 max steps, disk animation
    frozen at time 0.
 2. **Headless:** no window, so drawing doesn't affect the timing.
-3. **Warm-up:** the first frames are slow (GPU wake-up, memory allocation), so I skip 5 GPU frames
+3. **Warm-up:** the first frames are slow (GPU wake-up, memory allocation), so the benchmark skips 5 GPU frames
    and 1 CPU frame.
 4. **Repeated timings:** 200 frames per GPU run, 20 for CPU-28T, 3 for CPU-1T (one frame can take
-   5 s). I report **mean, median, 95th percentile and standard deviation**.
+   5 s). It reports **mean, median, 95th percentile and standard deviation**.
 5. **Two GPU times:** *kernel* (GPU work only, `cudaEvent`) and *frame* (kernel **plus** copying the
    image back to the CPU). Frame time is the fair one to compare with the CPU.
 
@@ -153,8 +158,9 @@ Measuring speed fairly is easy to get wrong, so I followed these rules:
 - All GPU versions on the heavier close-up view at 1280×720
 
 Results go to `results/bench.csv`. [summary.py](../scripts/summary.py) turns them into tables
-(`results/summary.md`) and [plot.py](../scripts/plot.py) draws the 3 figures for the report
-(`results/plots/`).
+(`results/summary.md`) and [plot.py](../scripts/plot.py) draws the 3 figures in `results/plots/`.
+[report_figures.sh](../scripts/report_figures.sh) makes the one-column versions and the test-view images
+used in the report (`report/figures/`).
 
 ### Results
 
@@ -166,7 +172,7 @@ Results go to `results/bench.csv`. [summary.py](../scripts/summary.py) turns the
 | 2560×1440 | — | 2.4 | 14.5 | 30.4 | 2.10× | 12.4× |
 | 3840×2160 | — | — | 6.5 | 13.6 | 2.08× | — |
 
-What I take from it:
+What we take from it:
 - **"250× faster than the CPU" is not an honest headline.** That's against 1 of 28 threads. Against
   the whole CPU, the optimized GPU is about **12.5×** faster. That's still impressive for a cheap 2016
   GPU against a 2023 high-end CPU.
