@@ -1,0 +1,3 @@
+ptxas info    : Used 53 registers, 424 bytes cmem[0], 272 bytes cmem[2]
+ptxas info    : Used 39 registers, 424 bytes cmem[0], 104 bytes cmem[2]
+ptxas info    : Used 40 registers, 424 bytes cmem[0], 104 bytes cmem[2]

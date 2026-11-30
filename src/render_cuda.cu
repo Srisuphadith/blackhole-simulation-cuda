@@ -1,6 +1,7 @@
-// render_cuda.cu — CUDA backend: one thread per pixel
+// render_cuda.cu — host side of the CUDA backend: device memory, timing, variant dispatch
 #include <cstdio>
 #include <cuda_runtime.h>
+#include "kernels.h"
 #include "render.h"
 
 #define CUDA_CHECK(call)                                                              \
@@ -13,19 +14,24 @@
         }                                                                             \
     } while (0)
 
-__global__ void trace_kernel(RenderParams p, uint32_t* out) {
-    int x = blockIdx.x * blockDim.x + threadIdx.x;
-    int y = blockIdx.y * blockDim.y + threadIdx.y;
-    if (x >= p.width || y >= p.height) return;
-    out[(size_t)y * p.width + x] = trace_pixel(x, y, p);
-}
-
 static uint32_t* d_buf = nullptr;
 static size_t d_cap = 0;
-static cudaEvent_t ev0, ev1;
+static cudaEvent_t ev_start, ev_kernel, ev_copy;
 static bool inited = false;
-static int blk_x = 16, blk_y = 8;
 static std::string dev_name;
+static int sm_count = 0;
+
+static const char* kVariantNames[GPU_NUM_VARIANTS] = {"gpu-baseline", "gpu-fastmath", "gpu-tiled",
+                                                      "gpu"};
+const char* gpu_variant_name(int v) { return kVariantNames[v]; }
+
+static KernelInfo variant_kernel(int v) {
+    switch (v) {
+        case GPU_BASELINE: return info_baseline();
+        case GPU_FASTMATH: return info_fastmath_1d();
+        default: return info_tiled();  // GPU_TILED and GPU_OPT share the kernel
+    }
+}
 
 bool gpu_init(std::string* err) {
     if (inited) return true;
@@ -38,36 +44,75 @@ bool gpu_init(std::string* err) {
     cudaDeviceProp prop;
     CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
     dev_name = prop.name;
-    CUDA_CHECK(cudaEventCreate(&ev0));
-    CUDA_CHECK(cudaEventCreate(&ev1));
+    sm_count = prop.multiProcessorCount;
+    CUDA_CHECK(cudaEventCreate(&ev_start));
+    CUDA_CHECK(cudaEventCreate(&ev_kernel));
+    CUDA_CHECK(cudaEventCreate(&ev_copy));
     inited = true;
     return true;
 }
 
-void gpu_set_block(int bx, int by) { blk_x = bx; blk_y = by; }
 std::string gpu_name() { return dev_name; }
 
-bool gpu_render(const RenderParams& p, uint32_t* out, float* kernel_ms) {
+bool gpu_render(const RenderParams& p, uint32_t* out, int variant, GpuTiming* t) {
     size_t n = (size_t)p.width * p.height;
     if (n > d_cap) {
         if (d_buf) cudaFree(d_buf);
         CUDA_CHECK(cudaMalloc(&d_buf, n * sizeof(uint32_t)));
         d_cap = n;
     }
-    dim3 block(blk_x, blk_y);
-    dim3 grid((p.width + blk_x - 1) / blk_x, (p.height + blk_y - 1) / blk_y);
-    CUDA_CHECK(cudaEventRecord(ev0));
-    trace_kernel<<<grid, block>>>(p, d_buf);
+    CUDA_CHECK(cudaEventRecord(ev_start));
+    switch (variant) {
+        case GPU_BASELINE: launch_baseline(p, d_buf); break;
+        case GPU_FASTMATH: launch_fastmath_1d(p, d_buf); break;
+        default: launch_tiled(p, d_buf); break;
+    }
     CUDA_CHECK(cudaGetLastError());
-    CUDA_CHECK(cudaEventRecord(ev1));
+    CUDA_CHECK(cudaEventRecord(ev_kernel));
+    // `out` is pageable for the baseline variants and pinned (gpu_alloc_pinned) for GPU_OPT
     CUDA_CHECK(cudaMemcpy(out, d_buf, n * sizeof(uint32_t), cudaMemcpyDeviceToHost));
-    if (kernel_ms) CUDA_CHECK(cudaEventElapsedTime(kernel_ms, ev0, ev1));
+    CUDA_CHECK(cudaEventRecord(ev_copy));
+    CUDA_CHECK(cudaEventSynchronize(ev_copy));
+    if (t) {
+        CUDA_CHECK(cudaEventElapsedTime(&t->kernel_ms, ev_start, ev_kernel));
+        CUDA_CHECK(cudaEventElapsedTime(&t->copy_ms, ev_kernel, ev_copy));
+    }
+    return true;
+}
+
+uint32_t* gpu_alloc_pinned(size_t n) {
+    uint32_t* p = nullptr;
+    if (cudaMallocHost(&p, n * sizeof(uint32_t)) != cudaSuccess) return nullptr;
+    return p;
+}
+void gpu_free_pinned(uint32_t* p) {
+    if (p) cudaFreeHost(p);
+}
+
+bool gpu_kernel_stats(int variant, GpuKernelStats* s) {
+    KernelInfo k = variant_kernel(variant);
+    cudaFuncAttributes a;
+    CUDA_CHECK(cudaFuncGetAttributes(&a, k.func));
+    int blocks = 0;
+    CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks, k.func, k.block_threads, 0));
+    cudaDeviceProp prop;
+    CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
+    s->registers = a.numRegs;
+    s->block_threads = k.block_threads;
+    s->blocks_per_sm = blocks;
+    s->occupancy = (float)(blocks * k.block_threads) / prop.maxThreadsPerMultiProcessor;
+    s->sm_count = sm_count;
     return true;
 }
 
 void gpu_shutdown() {
     if (d_buf) cudaFree(d_buf);
-    d_buf = nullptr; d_cap = 0;
-    if (inited) { cudaEventDestroy(ev0); cudaEventDestroy(ev1); }
+    d_buf = nullptr;
+    d_cap = 0;
+    if (inited) {
+        cudaEventDestroy(ev_start);
+        cudaEventDestroy(ev_kernel);
+        cudaEventDestroy(ev_copy);
+    }
     inited = false;
 }

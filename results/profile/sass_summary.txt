@@ -1,0 +1,9 @@
+Static SASS instruction mix per kernel (sm_61), NOPs excluded
+
+category                                               trace_kernel_baseline          trace_kernel_tiled    trace_kernel_fastmath_1d
+------------------------------------------------------------------------------------------------------------------------------------
+total instructions                                                      2618                        1093                        1116
+FP32 arithmetic (FADD/FMUL/FFMA)                                         997                         370                         370
+special function unit (MUFU)                                              65                          60                          61
+branch / reconvergence (BRA/SSY/SYNC/CAL/RET)                            368                          38                          38
+integer / logic                                                          737                         472                         493

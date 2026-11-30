@@ -1,0 +1,10 @@
+==19661== NVPROF is profiling process 19661, command: ./build/blackhole --bench --backend gpu-fastmath --res 1280x720 --frames 20 --warmup 2
+backend=gpu-fastmath view=default res=1280x720 steps=400 frames=20 threads=0 device="NVIDIA GeForce GTX 1050"
+  frame  mean     8.85 ms  median     8.85  p95     8.87  std   0.01  ->    113.03 FPS
+  kernel mean     8.41 ms  median     8.41  p95     8.43  std   0.01  ->    118.84 FPS
+  copy   mean    0.428 ms (pageable host memory)   registers 40  occupancy 75% (6 blocks x 256 threads per SM)
+==19661== Profiling application: ./build/blackhole --bench --backend gpu-fastmath --res 1280x720 --frames 20 --warmup 2
+==19661== Profiling result:
+            Type  Time(%)      Time     Calls       Avg       Min       Max  Name
+ GPU activities:   96.10%  185.00ms        22  8.4093ms  8.3870ms  8.4270ms  trace_kernel_fastmath_1d(RenderParams, unsigned int*)
+                    3.90%  7.5047ms        22  341.12us  334.35us  367.05us  [CUDA memcpy DtoH]

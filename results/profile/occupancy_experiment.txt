@@ -1,0 +1,6 @@
+== register cap: none
+  kernel mean     8.04 ms  median     8.05  p95     8.05  std   0.02  ->    124.34 FPS
+  copy   mean    0.424 ms (pageable host memory)   registers 39  occupancy 75% (6 blocks x 256 threads per SM)
+== register cap: 32
+  kernel mean     8.29 ms  median     8.28  p95     8.32  std   0.01  ->    120.64 FPS
+  copy   mean    0.426 ms (pageable host memory)   registers 32  occupancy 100% (8 blocks x 256 threads per SM)

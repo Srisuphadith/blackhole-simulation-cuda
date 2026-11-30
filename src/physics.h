@@ -15,10 +15,13 @@
 #include <math.h>
 #include <stdint.h>
 
+// `static` gives every translation unit its own private copy. This matters because physics.h is
+// compiled with different math flags (strict IEEE reference vs -ffast-math / --use_fast_math);
+// with plain `inline` the linker would keep only ONE copy for the whole program.
 #ifdef __CUDACC__
-#define BH_HD __host__ __device__ inline
+#define BH_HD static __host__ __device__ inline
 #else
-#define BH_HD inline
+#define BH_HD static inline
 #endif
 
 // ---------------------------------------------------------------- vectors

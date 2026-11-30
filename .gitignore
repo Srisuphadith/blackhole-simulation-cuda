@@ -8,7 +8,7 @@ build/
 *.fatbin
 
 # raw renders (compare_*.ppm, screenshots) — keep bench.csv and screenshot.png for the README
-results/*.ppm
+results/**/*.ppm
 
 # profiler / sanitizer / debugger output
 *.nsys-rep

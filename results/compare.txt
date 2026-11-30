@@ -1,0 +1,31 @@
+Correctness check vs. strict-IEEE CPU reference @ 640x360, max_steps=400
+Tolerance: mean |diff| < 0.5/255 and < 0.5% of pixels with |diff| > 8/255
+
+view      backend         mean|diff| max|diff|       pixels>8   PSNR dB  result
+default   gpu-baseline    0.0002/255         1        0 (0.000%)      84.7  PASS
+default   gpu-fastmath    0.0004/255         4        0 (0.000%)      82.1  PASS
+default   gpu-tiled       0.0004/255         4        0 (0.000%)      82.1  PASS
+default   gpu             0.0004/255         4        0 (0.000%)      82.1  PASS
+default   cpu-mt          0.0001/255         2        0 (0.000%)      86.6  PASS
+close-up  gpu-baseline    0.0006/255        39        2 (0.001%)      68.5  PASS
+close-up  gpu-fastmath    0.0011/255       135        3 (0.001%)      59.1  PASS
+close-up  gpu-tiled       0.0011/255       135        3 (0.001%)      59.1  PASS
+close-up  gpu             0.0011/255       135        3 (0.001%)      59.1  PASS
+close-up  cpu-mt          0.0017/255       223        3 (0.001%)      54.6  PASS
+edge-on   gpu-baseline    0.0004/255        27        1 (0.000%)      72.8  PASS
+edge-on   gpu-fastmath    0.0005/255        29        1 (0.000%)      71.9  PASS
+edge-on   gpu-tiled       0.0005/255        29        1 (0.000%)      71.9  PASS
+edge-on   gpu             0.0005/255        29        1 (0.000%)      71.9  PASS
+edge-on   cpu-mt          0.0004/255        34        1 (0.000%)      71.0  PASS
+top-down  gpu-baseline    0.0002/255         1        0 (0.000%)      85.6  PASS
+top-down  gpu-fastmath    0.0003/255         5        0 (0.000%)      82.0  PASS
+top-down  gpu-tiled       0.0003/255         5        0 (0.000%)      82.0  PASS
+top-down  gpu             0.0003/255         5        0 (0.000%)      82.0  PASS
+top-down  cpu-mt          0.0002/255        10        1 (0.000%)      81.0  PASS
+far       gpu-baseline    0.0003/255         5        0 (0.000%)      82.8  PASS
+far       gpu-fastmath    0.0004/255         3        0 (0.000%)      81.8  PASS
+far       gpu-tiled       0.0004/255         3        0 (0.000%)      81.8  PASS
+far       gpu             0.0004/255         3        0 (0.000%)      81.8  PASS
+far       cpu-mt          0.0001/255         4        0 (0.000%)      85.9  PASS
+
+ALL PASS (0 failure(s)); images in results/compare/

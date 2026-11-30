@@ -1,4 +1,4 @@
-// main.cpp — interactive viewer (X11 + GLX), benchmark, CPU/GPU comparison
+// main.cpp — interactive viewer (X11 + GLX), benchmark, correctness comparison, warp statistics
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -7,7 +7,6 @@
 #include <cstring>
 #include <fstream>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include <X11/XKBlib.h>
@@ -25,50 +24,78 @@ static double now_ms() {
 }
 
 // ---------------------------------------------------------------- backends
-enum Backend { BK_GPU = 0, BK_CPU_MT = 1, BK_CPU = 2 };
+// 0..3 are the GPU variants (same numbering as GpuVariant), then the two CPU backends
+enum Backend { BK_GPU_BASELINE = 0, BK_GPU_FASTMATH = 1, BK_GPU_TILED = 2, BK_GPU = 3,
+               BK_CPU_MT = 4, BK_CPU = 5, BK_COUNT = 6 };
+static bool is_gpu(int b) { return b < GPU_VARIANTS; }
 static const char* backend_name(int b) {
-    return b == BK_GPU ? "gpu" : (b == BK_CPU_MT ? "cpu-mt" : "cpu");
+    if (is_gpu(b)) return gpu_variant_name(b);
+    return b == BK_CPU_MT ? "cpu-mt" : "cpu";
 }
 static int parse_backend(const char* s) {
-    if (!strcmp(s, "gpu")) return BK_GPU;
-    if (!strcmp(s, "cpu-mt")) return BK_CPU_MT;
-    if (!strcmp(s, "cpu")) return BK_CPU;
-    fprintf(stderr, "unknown backend '%s' (gpu|cpu-mt|cpu)\n", s);
+    if (!strcmp(s, "gpu-opt")) return BK_GPU;
+    for (int b = 0; b < BK_COUNT; ++b)
+        if (!strcmp(s, backend_name(b))) return b;
+    fprintf(stderr, "unknown backend '%s' (gpu|gpu-tiled|gpu-fastmath|gpu-baseline|cpu-mt|cpu)\n", s);
     exit(2);
 }
 
-// returns wall ms; kernel_ms set for GPU (else = wall)
-static double render_frame(int bk, const RenderParams& p, uint32_t* buf, int threads,
-                           double* kernel_ms) {
+struct FrameTime {
+    double wall_ms;    // whole frame as seen by the host
+    double kernel_ms;  // GPU kernel only (= wall for CPU)
+    double copy_ms;    // device -> host copy (0 for CPU)
+};
+
+static FrameTime render_frame(int bk, const RenderParams& p, uint32_t* buf, int threads) {
+    FrameTime ft;
     double t0 = now_ms();
-    float kms = 0.0f;
-    if (bk == BK_GPU) {
-        if (!gpu_render(p, buf, &kms)) { fprintf(stderr, "gpu_render failed\n"); exit(1); }
+    GpuTiming gt = {0, 0};
+    if (is_gpu(bk)) {
+        if (!gpu_render(p, buf, bk, &gt)) { fprintf(stderr, "gpu_render failed\n"); exit(1); }
     } else {
         cpu_render(p, buf, bk == BK_CPU ? 1 : threads);
     }
-    double wall = now_ms() - t0;
-    if (kernel_ms) *kernel_ms = bk == BK_GPU ? kms : wall;
-    return wall;
+    ft.wall_ms = now_ms() - t0;
+    ft.kernel_ms = is_gpu(bk) ? gt.kernel_ms : ft.wall_ms;
+    ft.copy_ms = is_gpu(bk) ? gt.copy_ms : 0.0;
+    return ft;
 }
+
+// Image buffer: pinned host memory for the optimized GPU path, normal (pageable) memory otherwise
+struct ImageBuffer {
+    std::vector<uint32_t> pageable;
+    uint32_t* pinned = nullptr;
+    size_t n = 0;
+    uint32_t* data() { return pinned ? pinned : pageable.data(); }
+    void alloc(size_t count, bool want_pinned) {
+        release();
+        n = count;
+        if (want_pinned) pinned = gpu_alloc_pinned(count);
+        if (!pinned) pageable.assign(count, 0);
+    }
+    void release() {
+        if (pinned) gpu_free_pinned(pinned);
+        pinned = nullptr;
+        pageable.clear();
+        pageable.shrink_to_fit();
+    }
+    ~ImageBuffer() { release(); }
+};
 
 static std::string cpu_model() {
     std::ifstream f("/proc/cpuinfo");
     std::string line;
     while (std::getline(f, line))
-        if (line.rfind("model name", 0) == 0) {
-            auto p = line.find(':');
-            std::string s = line.substr(p + 2);
-            return s;
-        }
+        if (line.rfind("model name", 0) == 0) return line.substr(line.find(':') + 2);
     return "unknown CPU";
 }
 
-static void write_ppm(const char* path, const std::vector<uint32_t>& img, int w, int h) {
-    FILE* f = fopen(path, "wb");
-    if (!f) { perror(path); return; }
+static void write_ppm(const std::string& path, const uint32_t* img, int w, int h) {
+    FILE* f = fopen(path.c_str(), "wb");
+    if (!f) { perror(path.c_str()); return; }
     fprintf(f, "P6\n%d %d\n255\n", w, h);
-    for (uint32_t c : img) {
+    for (size_t i = 0; i < (size_t)w * h; ++i) {
+        uint32_t c = img[i];
         unsigned char px[3] = {(unsigned char)(c & 255), (unsigned char)((c >> 8) & 255),
                                (unsigned char)((c >> 16) & 255)};
         fwrite(px, 1, 3, f);
@@ -80,12 +107,12 @@ static void write_ppm(const char* path, const std::vector<uint32_t>& img, int w,
 struct Options {
     int width = 1280, height = 720;
     int backend = BK_GPU;
+    int view = 0;
     int max_steps = 400;
     int threads = 0;
     int frames = -1;
     int warmup = -1;
-    int bx = 16, by = 8;
-    bool bench = false, compare = false;
+    bool bench = false, compare = false, warp_stats = false;
     const char* csv = nullptr;
     const char* screenshot = nullptr;
     const char* outdir = "results";
@@ -94,20 +121,25 @@ struct Options {
 static void usage() {
     printf(
         "usage: blackhole [options]\n"
-        "  --backend gpu|cpu-mt|cpu   renderer (default gpu)\n"
-        "  --res WxH                  resolution (default 1280x720)\n"
-        "  --steps N                  max integration steps per ray (default 400)\n"
-        "  --threads N                OpenMP threads for cpu-mt (default all)\n"
-        "  --blocksize BXxBY          CUDA block size (default 16x8)\n"
-        "  --bench                    headless benchmark (fixed camera)\n"
-        "  --frames N --warmup N      benchmark frame counts\n"
-        "  --csv FILE                 append benchmark row to CSV\n"
-        "  --compare                  render with gpu and cpu-mt, compare pixels\n"
-        "  --screenshot FILE.ppm      headless render of one frame with --backend\n");
+        "  --backend B        gpu (optimized, default) | gpu-tiled | gpu-fastmath | gpu-baseline\n"
+        "                     | cpu-mt | cpu\n"
+        "  --res WxH          resolution (default 1280x720)\n"
+        "  --view N           camera preset 0..4: default, close-up, edge-on, top-down, far\n"
+        "  --steps N          max integration steps per ray (default 400)\n"
+        "  --threads N        OpenMP threads for cpu-mt (default all)\n"
+        "  --bench            headless benchmark of --backend at --res / --view\n"
+        "  --frames N --warmup N   benchmark frame counts\n"
+        "  --csv FILE         append the benchmark row to a CSV file\n"
+        "  --compare          check every GPU variant and cpu-mt against the strict CPU reference\n"
+        "                     on all 5 views (or only --view N if given)\n"
+        "  --warp-stats       ray steps per pixel -> SIMT efficiency of each thread mapping,\n"
+        "                     and GPU throughput (ray-steps per second) of each variant\n"
+        "  --screenshot F.ppm render one frame with --backend, no window\n");
 }
 
-static Options parse(int argc, char** argv) {
+static Options parse(int argc, char** argv, bool* view_given) {
     Options o;
+    *view_given = false;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         auto next = [&]() -> const char* {
@@ -116,25 +148,28 @@ static Options parse(int argc, char** argv) {
         };
         if (a == "--backend") o.backend = parse_backend(next());
         else if (a == "--res") { if (sscanf(next(), "%dx%d", &o.width, &o.height) != 2) exit(2); }
+        else if (a == "--view") { o.view = atoi(next()); *view_given = true; }
         else if (a == "--steps") o.max_steps = atoi(next());
         else if (a == "--threads") o.threads = atoi(next());
-        else if (a == "--blocksize") { if (sscanf(next(), "%dx%d", &o.bx, &o.by) != 2) exit(2); }
         else if (a == "--bench") o.bench = true;
         else if (a == "--frames") o.frames = atoi(next());
         else if (a == "--warmup") o.warmup = atoi(next());
         else if (a == "--csv") o.csv = next();
         else if (a == "--compare") o.compare = true;
+        else if (a == "--warp-stats") o.warp_stats = true;
         else if (a == "--screenshot") o.screenshot = next();
         else if (a == "-h" || a == "--help") { usage(); exit(0); }
         else { fprintf(stderr, "unknown option %s\n", a.c_str()); usage(); exit(2); }
     }
+    if (o.view < 0 || o.view >= Camera::kNumViews) { fprintf(stderr, "--view must be 0..4\n"); exit(2); }
     return o;
 }
 
-static RenderParams bench_params(const Options& o) {
-    RenderParams p = default_params(o.width, o.height);
-    p.max_steps = o.max_steps;
-    Camera::initial().apply(p);
+// fixed scene for tests and benchmarks: camera preset, disk frozen at time 0
+static RenderParams fixed_params(int w, int h, int view, int max_steps) {
+    RenderParams p = default_params(w, h);
+    p.max_steps = max_steps;
+    Camera::view(view).apply(p);
     p.time = 0.0f;
     return p;
 }
@@ -144,41 +179,58 @@ static void need_gpu() {
     if (!gpu_init(&err)) { fprintf(stderr, "CUDA init failed: %s\n", err.c_str()); exit(1); }
 }
 
+struct Stats { double mean, median, p95, stddev; };
+static Stats stats_of(std::vector<double> v) {
+    Stats s;
+    std::sort(v.begin(), v.end());
+    double sum = 0;
+    for (double x : v) sum += x;
+    s.mean = sum / v.size();
+    s.median = v[v.size() / 2];
+    s.p95 = v[std::min(v.size() - 1, (size_t)std::ceil(v.size() * 0.95) - 1)];
+    double var = 0;
+    for (double x : v) var += (x - s.mean) * (x - s.mean);
+    s.stddev = std::sqrt(var / v.size());
+    return s;
+}
+
 // ---------------------------------------------------------------- benchmark
 static int run_bench(Options o) {
-    if (o.backend == BK_GPU) need_gpu();
+    if (is_gpu(o.backend)) need_gpu();
     int threads = o.backend == BK_CPU ? 1 : (o.threads > 0 ? o.threads : cpu_max_threads());
-    if (o.frames < 0) o.frames = o.backend == BK_GPU ? 200 : (o.backend == BK_CPU_MT ? 20 : 3);
-    if (o.warmup < 0) o.warmup = o.backend == BK_GPU ? 5 : 1;
-    RenderParams p = bench_params(o);
-    std::vector<uint32_t> buf((size_t)o.width * o.height);
+    if (o.frames < 0) o.frames = is_gpu(o.backend) ? 200 : (o.backend == BK_CPU_MT ? 20 : 3);
+    if (o.warmup < 0) o.warmup = is_gpu(o.backend) ? 5 : 1;
+    RenderParams p = fixed_params(o.width, o.height, o.view, o.max_steps);
+    ImageBuffer buf;
+    buf.alloc((size_t)o.width * o.height, o.backend == BK_GPU);  // only the optimized path is pinned
 
-    for (int i = 0; i < o.warmup; ++i) render_frame(o.backend, p, buf.data(), threads, nullptr);
-    std::vector<double> wall, kern;
+    for (int i = 0; i < o.warmup; ++i) render_frame(o.backend, p, buf.data(), threads);
+    std::vector<double> wall, kern, copy;
     for (int i = 0; i < o.frames; ++i) {
-        double k;
-        wall.push_back(render_frame(o.backend, p, buf.data(), threads, &k));
-        kern.push_back(k);
+        FrameTime ft = render_frame(o.backend, p, buf.data(), threads);
+        wall.push_back(ft.wall_ms);
+        kern.push_back(ft.kernel_ms);
+        copy.push_back(ft.copy_ms);
     }
-    auto stats = [](std::vector<double> v, double& mean, double& med, double& p95) {
-        std::sort(v.begin(), v.end());
-        double s = 0; for (double x : v) s += x;
-        mean = s / v.size();
-        med = v[v.size() / 2];
-        p95 = v[std::min(v.size() - 1, (size_t)std::ceil(v.size() * 0.95) - 1)];
-    };
-    double wm, wmed, wp95, km, kmed, kp95;
-    stats(wall, wm, wmed, wp95);
-    stats(kern, km, kmed, kp95);
-    std::string dev = o.backend == BK_GPU ? gpu_name() : cpu_model();
-    printf("backend=%s res=%dx%d steps=%d frames=%d threads=%d device=\"%s\"\n",
-           backend_name(o.backend), o.width, o.height, o.max_steps, o.frames,
-           o.backend == BK_GPU ? 0 : threads, dev.c_str());
-    printf("  frame  mean %.2f ms  median %.2f ms  p95 %.2f ms  ->  %.2f FPS\n", wm, wmed, wp95,
-           1000.0 / wm);
-    if (o.backend == BK_GPU)
-        printf("  kernel mean %.2f ms  median %.2f ms                ->  %.2f FPS (kernel only)\n",
-               km, kmed, 1000.0 / km);
+    Stats w = stats_of(wall), k = stats_of(kern), c = stats_of(copy);
+    GpuKernelStats ks = {0, 0, 0, 0, 0.0f};
+    if (is_gpu(o.backend)) gpu_kernel_stats(o.backend, &ks);
+    std::string dev = is_gpu(o.backend) ? gpu_name() : cpu_model();
+    int thr = is_gpu(o.backend) ? 0 : threads;
+
+    printf("backend=%s view=%s res=%dx%d steps=%d frames=%d threads=%d device=\"%s\"\n",
+           backend_name(o.backend), Camera::view_name(o.view), o.width, o.height, o.max_steps,
+           o.frames, thr, dev.c_str());
+    printf("  frame  mean %8.2f ms  median %8.2f  p95 %8.2f  std %6.2f  ->  %8.2f FPS\n", w.mean,
+           w.median, w.p95, w.stddev, 1000.0 / w.mean);
+    if (is_gpu(o.backend)) {
+        printf("  kernel mean %8.2f ms  median %8.2f  p95 %8.2f  std %6.2f  ->  %8.2f FPS\n", k.mean,
+               k.median, k.p95, k.stddev, 1000.0 / k.mean);
+        printf("  copy   mean %8.3f ms (%s host memory)   registers %d  occupancy %.0f%% "
+               "(%d blocks x %d threads per SM)\n",
+               c.mean, o.backend == BK_GPU ? "pinned" : "pageable", ks.registers,
+               100.0 * ks.occupancy, ks.blocks_per_sm, ks.block_threads);
+    }
     if (o.csv) {
         std::ifstream test(o.csv);
         bool exists = test.good();
@@ -186,61 +238,145 @@ static int run_bench(Options o) {
         FILE* f = fopen(o.csv, "a");
         if (!f) { perror(o.csv); return 1; }
         if (!exists)
-            fprintf(f, "backend,width,height,max_steps,frames,threads,mean_ms,median_ms,p95_ms,fps,"
-                       "kernel_mean_ms,kernel_fps,device\n");
-        fprintf(f, "%s,%d,%d,%d,%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,\"%s\"\n",
-                backend_name(o.backend), o.width, o.height, o.max_steps, o.frames,
-                o.backend == BK_GPU ? 0 : threads, wm, wmed, wp95, 1000.0 / wm, km, 1000.0 / km,
-                dev.c_str());
+            fprintf(f, "backend,view,width,height,max_steps,frames,threads,mean_ms,median_ms,p95_ms,"
+                       "std_ms,fps,kernel_mean_ms,kernel_median_ms,kernel_std_ms,kernel_fps,"
+                       "copy_mean_ms,registers,occupancy,device\n");
+        fprintf(f, "%s,%s,%d,%d,%d,%d,%d,%.4f,%.4f,%.4f,%.4f,%.3f,%.4f,%.4f,%.4f,%.3f,%.4f,%d,%.3f,\"%s\"\n",
+                backend_name(o.backend), Camera::view_name(o.view), o.width, o.height, o.max_steps,
+                o.frames, thr, w.mean, w.median, w.p95, w.stddev, 1000.0 / w.mean, k.mean, k.median,
+                k.stddev, 1000.0 / k.mean, c.mean, ks.registers, ks.occupancy, dev.c_str());
         fclose(f);
     }
     return 0;
 }
 
-// ---------------------------------------------------------------- compare CPU vs GPU
-static int run_compare(const Options& o) {
-    need_gpu();
-    RenderParams p = bench_params(o);
-    size_t n = (size_t)o.width * o.height;
-    std::vector<uint32_t> g(n), c(n);
-    render_frame(BK_GPU, p, g.data(), 0, nullptr);
-    render_frame(BK_CPU_MT, p, c.data(), o.threads, nullptr);
-    double sum = 0; int maxd = 0; size_t bad = 0;
-    std::vector<uint32_t> diff(n);
+// ---------------------------------------------------------------- correctness
+struct Diff { double mean; int max; double frac_bad; double psnr; };
+static Diff diff_images(const uint32_t* a, const uint32_t* b, size_t n, uint32_t* vis) {
+    double sum = 0, sq = 0;
+    int maxd = 0;
+    size_t bad = 0;
     for (size_t i = 0; i < n; ++i) {
         int m = 0;
         for (int ch = 0; ch < 3; ++ch) {
-            int a = (g[i] >> (8 * ch)) & 255, b = (c[i] >> (8 * ch)) & 255;
-            int d = abs(a - b);
-            sum += d; m = std::max(m, d);
+            int d = abs((int)((a[i] >> (8 * ch)) & 255) - (int)((b[i] >> (8 * ch)) & 255));
+            sum += d;
+            sq += (double)d * d;
+            m = std::max(m, d);
         }
         maxd = std::max(maxd, m);
         if (m > 8) ++bad;
-        uint32_t v = (uint32_t)std::min(255, m * 8);
-        diff[i] = v | (v << 8) | (v << 16) | 0xFF000000u;
+        if (vis) {
+            uint32_t v = (uint32_t)std::min(255, m * 16);
+            vis[i] = v | (v << 8) | (v << 16) | 0xFF000000u;
+        }
     }
-    double mean = sum / (3.0 * n);
-    double frac = 100.0 * bad / n;
-    printf("compare gpu vs cpu-mt @ %dx%d steps=%d\n", o.width, o.height, o.max_steps);
-    printf("  mean |diff| = %.4f /255   max |diff| = %d   pixels with diff>8: %zu (%.3f%%)\n",
-           mean, maxd, bad, frac);
-    std::string base = std::string(o.outdir);
-    write_ppm((base + "/compare_gpu.ppm").c_str(), g, o.width, o.height);
-    write_ppm((base + "/compare_cpu.ppm").c_str(), c, o.width, o.height);
-    write_ppm((base + "/compare_diff.ppm").c_str(), diff, o.width, o.height);
-    // fast-math + chaotic rays near the photon sphere allow a few differing pixels
-    bool ok = mean < 0.5 && frac < 0.5;
-    printf("  %s\n", ok ? "PASS" : "FAIL");
-    return ok ? 0 : 1;
+    Diff d;
+    d.mean = sum / (3.0 * n);
+    d.max = maxd;
+    d.frac_bad = (double)bad / n;
+    double mse = sq / (3.0 * n);
+    d.psnr = mse > 0 ? 10.0 * std::log10(255.0 * 255.0 / mse) : 99.0;
+    return d;
+}
+
+// Tolerance (stated in README): mean |diff| < 0.5/255 and < 0.5% of pixels differ by more than 8/255.
+// Small differences are expected: fast-math and the CPU's FMA/vectorization round differently, and
+// rays near the photon sphere are chaotic (a tiny change can flip "escape" vs "captured").
+static const double kTolMean = 0.5, kTolFrac = 0.005;
+
+static int run_compare(const Options& o, bool view_given) {
+    need_gpu();
+    const int cands[] = {BK_GPU_BASELINE, BK_GPU_FASTMATH, BK_GPU_TILED, BK_GPU, BK_CPU_MT};
+    size_t n = (size_t)o.width * o.height;
+    std::vector<uint32_t> ref(n), img(n), vis(n);
+    std::string dir = std::string(o.outdir) + "/compare";
+    if (system(("mkdir -p " + dir).c_str()) != 0) fprintf(stderr, "cannot create %s\n", dir.c_str());
+    int failures = 0;
+    printf("Correctness check vs. strict-IEEE CPU reference @ %dx%d, max_steps=%d\n", o.width, o.height,
+           o.max_steps);
+    printf("Tolerance: mean |diff| < %.1f/255 and < %.1f%% of pixels with |diff| > 8/255\n\n", kTolMean,
+           kTolFrac * 100);
+    printf("%-9s %-13s %12s %9s %14s %9s  %s\n", "view", "backend", "mean|diff|", "max|diff|",
+           "pixels>8", "PSNR dB", "result");
+    for (int v = 0; v < Camera::kNumViews; ++v) {
+        if (view_given && v != o.view) continue;
+        RenderParams p = fixed_params(o.width, o.height, v, o.max_steps);
+        cpu_render_reference(p, ref.data());
+        write_ppm(dir + "/" + Camera::view_name(v) + "_reference.ppm", ref.data(), o.width, o.height);
+        for (int b : cands) {
+            render_frame(b, p, img.data(), o.threads);
+            Diff d = diff_images(ref.data(), img.data(), n, vis.data());
+            bool ok = d.mean < kTolMean && d.frac_bad < kTolFrac;
+            if (!ok) ++failures;
+            printf("%-9s %-13s %8.4f/255 %9d %8zu (%.3f%%) %9.1f  %s\n", Camera::view_name(v),
+                   backend_name(b), d.mean, d.max, (size_t)(d.frac_bad * n + 0.5), d.frac_bad * 100,
+                   d.psnr, ok ? "PASS" : "FAIL");
+            if (b == BK_GPU) {
+                write_ppm(dir + "/" + Camera::view_name(v) + "_gpu.ppm", img.data(), o.width, o.height);
+                write_ppm(dir + "/" + Camera::view_name(v) + "_diff_x16.ppm", vis.data(), o.width, o.height);
+            }
+        }
+    }
+    printf("\n%s (%d failure(s)); images in %s/\n", failures ? "FAIL" : "ALL PASS", failures, dir.c_str());
+    return failures ? 1 : 0;
+}
+
+// ---------------------------------------------------------------- warp statistics
+// A warp runs until its slowest ray finishes. SIMT efficiency = useful steps / (32 * max steps per
+// warp), summed over all warps. Computed from the per-pixel step counts for each thread mapping.
+static int run_warp_stats(const Options& o) {
+    need_gpu();
+    RenderParams p = fixed_params(o.width, o.height, o.view, o.max_steps);
+    int W = o.width, H = o.height;
+    std::vector<int> steps((size_t)W * H);
+    cpu_step_counts(p, steps.data());
+    long long total = 0;
+    int maxs = 0;
+    for (int s : steps) { total += s; maxs = std::max(maxs, s); }
+
+    // 1D mapping (baseline, gpu-fastmath): warp k = linear pixels [32k, 32k+32)
+    long long work1d = 0;
+    for (size_t w0 = 0; w0 < steps.size(); w0 += 32) {
+        int m = 0;
+        for (size_t i = w0; i < std::min(steps.size(), w0 + 32); ++i) m = std::max(m, steps[i]);
+        work1d += 32LL * m;
+    }
+    // tiled mapping (gpu-tiled, gpu): warp = 8x4 tile
+    long long work2d = 0;
+    for (int ty = 0; ty < H; ty += 4)
+        for (int tx = 0; tx < W; tx += 8) {
+            int m = 0;
+            for (int j = 0; j < 4; ++j)
+                for (int i = 0; i < 8; ++i)
+                    if (tx + i < W && ty + j < H) m = std::max(m, steps[(size_t)(ty + j) * W + tx + i]);
+            work2d += 32LL * m;
+        }
+    printf("Warp statistics, view=%s %dx%d max_steps=%d\n", Camera::view_name(o.view), W, H, o.max_steps);
+    printf("  ray steps: total %lld, mean %.1f per pixel, max %d\n", total, (double)total / (W * H), maxs);
+    printf("  SIMT efficiency, 1D mapping (32x1 warps): %.2f%%\n", 100.0 * total / work1d);
+    printf("  SIMT efficiency, tiled mapping (8x4 warps): %.2f%%\n", 100.0 * total / work2d);
+    printf("  GPU throughput (median kernel time of 50 frames):\n");
+    std::vector<uint32_t> img((size_t)W * H);
+    for (int v = 0; v < GPU_VARIANTS - 1; ++v) {  // gpu (opt) has the same kernel as gpu-tiled
+        for (int i = 0; i < 5; ++i) render_frame(v, p, img.data(), 0);
+        std::vector<double> k;
+        for (int i = 0; i < 50; ++i) k.push_back(render_frame(v, p, img.data(), 0).kernel_ms);
+        double med = stats_of(k).median;
+        printf("    %-13s %7.3f ms  ->  %6.2f G ray-steps/s\n", gpu_variant_name(v), med,
+               total / (med * 1e-3) / 1e9);
+    }
+    return 0;
 }
 
 static int run_screenshot(const Options& o) {
-    if (o.backend == BK_GPU) need_gpu();
-    RenderParams p = bench_params(o);
+    if (is_gpu(o.backend)) need_gpu();
+    RenderParams p = fixed_params(o.width, o.height, o.view, o.max_steps);
     std::vector<uint32_t> buf((size_t)o.width * o.height);
-    double ms = render_frame(o.backend, p, buf.data(), o.threads, nullptr);
-    write_ppm(o.screenshot, buf, o.width, o.height);
-    printf("wrote %s (%s, %.1f ms)\n", o.screenshot, backend_name(o.backend), ms);
+    FrameTime ft = render_frame(o.backend, p, buf.data(), o.threads);
+    write_ppm(o.screenshot, buf.data(), o.width, o.height);
+    printf("wrote %s (%s, view %s, %.1f ms)\n", o.screenshot, backend_name(o.backend),
+           Camera::view_name(o.view), ft.wall_ms);
     return 0;
 }
 
@@ -287,29 +423,27 @@ static int run_interactive(Options o) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glEnable(GL_TEXTURE_2D);
 
-    bool gpu_ok = false;
-    {
-        std::string err;
-        gpu_ok = gpu_init(&err);
-        if (!gpu_ok) {
-            fprintf(stderr, "CUDA unavailable (%s) -> using cpu-mt\n", err.c_str());
-            if (o.backend == BK_GPU) o.backend = BK_CPU_MT;
-        }
+    std::string err;
+    bool gpu_ok = gpu_init(&err);
+    if (!gpu_ok) {
+        fprintf(stderr, "CUDA unavailable (%s) -> using cpu-mt\n", err.c_str());
+        if (is_gpu(o.backend)) o.backend = BK_CPU_MT;
     }
-    gpu_set_block(o.bx, o.by);
+    // Tab cycles through every backend, fastest first
+    const int tab_order[BK_COUNT] = {BK_GPU, BK_GPU_TILED, BK_GPU_FASTMATH, BK_GPU_BASELINE, BK_CPU_MT, BK_CPU};
 
     int win_w = o.width, win_h = o.height;
     // quality presets: render scale, max steps
     const float q_scale[3] = {0.5f, 1.0f, 1.0f};
     const int q_steps[3] = {250, o.max_steps, std::max(o.max_steps, 1000)};
     int quality = 1;
-    Camera cam = Camera::initial();
+    Camera cam = Camera::view(o.view);
     bool keys[512] = {false};
     bool dragging = false;
     int last_mx = 0, last_my = 0;
     float sim_time = 0.0f;
     bool paused = false;
-    std::vector<uint32_t> buf;
+    ImageBuffer buf;
     int tex_w = 0, tex_h = 0;
     double last = now_ms(), title_t = last;
     double acc_frame = 0, acc_render = 0, acc_kernel = 0;
@@ -350,11 +484,15 @@ static int run_interactive(Options o) {
                     if (!down) break;
                     if (k == XK_Escape) running = false;
                     else if (k == XK_Tab) {
-                        o.backend = (o.backend + 1) % 3;
-                        if (o.backend == BK_GPU && !gpu_ok) o.backend = BK_CPU_MT;
+                        int pos = 0;
+                        while (tab_order[pos] != o.backend) ++pos;
+                        do {
+                            pos = (pos + 1) % BK_COUNT;
+                        } while (is_gpu(tab_order[pos]) && !gpu_ok);
+                        o.backend = tab_order[pos];
                         acc_n = 0; acc_frame = acc_render = acc_kernel = 0;
                     } else if (k == XK_1 || k == XK_2 || k == XK_3) quality = (int)(k - XK_1);
-                    else if (k == XK_r) cam = Camera::initial();
+                    else if (k == XK_r) cam = Camera::view(o.view);
                     else if (k == XK_space) paused = !paused;
                     break;
                 }
@@ -396,10 +534,9 @@ static int run_interactive(Options o) {
         p.max_steps = q_steps[quality];
         p.time = sim_time;
         cam.apply(p);
-        if ((int)buf.size() != rw * rh) buf.resize((size_t)rw * rh);
+        if (buf.n != (size_t)rw * rh) buf.alloc((size_t)rw * rh, gpu_ok);
 
-        double kms = 0;
-        double rms = render_frame(o.backend, p, buf.data(), o.threads, &kms);
+        FrameTime ft = render_frame(o.backend, p, buf.data(), o.threads);
 
         if (rw != tex_w || rh != tex_h) {
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, rw, rh, 0, GL_RGBA, GL_UNSIGNED_BYTE, buf.data());
@@ -418,20 +555,20 @@ static int run_interactive(Options o) {
         glXSwapBuffers(dpy, win);
 
         double frame_ms = now_ms() - t;
-        acc_frame += frame_ms; acc_render += rms; acc_kernel += kms; ++acc_n;
+        acc_frame += frame_ms; acc_render += ft.wall_ms; acc_kernel += ft.kernel_ms; ++acc_n;
         if (t - title_t > 300.0 && acc_n > 0) {
             char title[256];
             float r = length(cam.pos);
             const char* qn[3] = {"low", "med", "high"};
-            if (o.backend == BK_GPU)
+            if (is_gpu(o.backend))
                 snprintf(title, sizeof title,
-                         "Black Hole | GPU %s | %dx%d %s | %.1f FPS | kernel %.1f ms | r=%.1f",
-                         gpu_name().c_str(), rw, rh, qn[quality], 1000.0 * acc_n / acc_frame,
-                         acc_kernel / acc_n, r);
+                         "Black Hole | %s (%s) | %dx%d %s | %.1f FPS | kernel %.1f ms | r=%.1f",
+                         backend_name(o.backend), gpu_name().c_str(), rw, rh, qn[quality],
+                         1000.0 * acc_n / acc_frame, acc_kernel / acc_n, r);
             else
                 snprintf(title, sizeof title,
                          "Black Hole | %s (%d thr) | %dx%d %s | %.1f FPS | render %.1f ms | r=%.1f",
-                         o.backend == BK_CPU ? "CPU" : "CPU-MT",
+                         backend_name(o.backend),
                          o.backend == BK_CPU ? 1 : (o.threads > 0 ? o.threads : cpu_max_threads()),
                          rw, rh, qn[quality], 1000.0 * acc_n / acc_frame, acc_render / acc_n, r);
             XStoreName(dpy, win, title);
@@ -442,6 +579,7 @@ static int run_interactive(Options o) {
         }
     }
     printf("\n");
+    buf.release();
     gpu_shutdown();
     glXMakeCurrent(dpy, None, nullptr);
     glXDestroyContext(dpy, ctx);
@@ -451,10 +589,11 @@ static int run_interactive(Options o) {
 }
 
 int main(int argc, char** argv) {
-    Options o = parse(argc, argv);
-    gpu_set_block(o.bx, o.by);
+    bool view_given;
+    Options o = parse(argc, argv, &view_given);
     if (o.bench) return run_bench(o);
-    if (o.compare) return run_compare(o);
+    if (o.compare) return run_compare(o, view_given);
+    if (o.warp_stats) return run_warp_stats(o);
     if (o.screenshot) return run_screenshot(o);
     return run_interactive(o);
 }

@@ -15,6 +15,32 @@ struct Camera {
         return c;
     }
 
+    // camera at `pos` aimed at the black hole
+    static Camera looking_at_origin(V3 pos) {
+        Camera c;
+        c.pos = pos;
+        V3 f = normalize(-pos);
+        c.pitch = clampf(asinf(f.y), -1.55f, 1.55f);
+        c.yaw = atan2f(f.x, -f.z);
+        return c;
+    }
+
+    // Fixed test/benchmark views ("representative inputs"). 0 is the default benchmark view.
+    static const int kNumViews = 5;
+    static const char* view_name(int i) {
+        static const char* names[kNumViews] = {"default", "close-up", "edge-on", "top-down", "far"};
+        return names[i];
+    }
+    static Camera view(int i) {
+        switch (i) {
+            case 1: return looking_at_origin(v3(0.0f, 1.0f, 7.0f));    // strong lensing fills the frame
+            case 2: return looking_at_origin(v3(0.0f, 0.3f, 15.0f));   // almost in the disk plane
+            case 3: return looking_at_origin(v3(0.0f, 18.0f, 0.3f));   // looking down the spin axis
+            case 4: return looking_at_origin(v3(25.0f, 6.0f, 40.0f));  // small black hole, mostly sky
+            default: return initial();
+        }
+    }
+
     V3 forward() const {
         return v3(sinf(yaw) * cosf(pitch), sinf(pitch), -cosf(yaw) * cosf(pitch));
     }

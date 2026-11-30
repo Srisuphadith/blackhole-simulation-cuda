@@ -1,0 +1,8 @@
+Warp statistics, view=close-up 1280x720 max_steps=400
+  ray steps: total 95332581, mean 103.4 per pixel, max 308
+  SIMT efficiency, 1D mapping (32x1 warps): 94.70%
+  SIMT efficiency, tiled mapping (8x4 warps): 98.13%
+  GPU throughput (median kernel time of 50 frames):
+    gpu-baseline   23.381 ms  ->    4.08 G ray-steps/s
+    gpu-fastmath   11.055 ms  ->    8.62 G ray-steps/s
+    gpu-tiled      10.323 ms  ->    9.23 G ray-steps/s

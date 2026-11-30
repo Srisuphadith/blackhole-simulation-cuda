@@ -1,0 +1,10 @@
+==19644== NVPROF is profiling process 19644, command: ./build/blackhole --bench --backend gpu-baseline --res 1280x720 --frames 20 --warmup 2
+backend=gpu-baseline view=default res=1280x720 steps=400 frames=20 threads=0 device="NVIDIA GeForce GTX 1050"
+  frame  mean    17.99 ms  median    18.00  p95    18.02  std   0.02  ->     55.58 FPS
+  kernel mean    17.56 ms  median    17.56  p95    17.58  std   0.02  ->     56.94 FPS
+  copy   mean    0.428 ms (pageable host memory)   registers 53  occupancy 50% (4 blocks x 256 threads per SM)
+==19644== Profiling application: ./build/blackhole --bench --backend gpu-baseline --res 1280x720 --frames 20 --warmup 2
+==19644== Profiling result:
+            Type  Time(%)      Time     Calls       Avg       Min       Max  Name
+ GPU activities:   98.08%  386.24ms        22  17.556ms  17.530ms  17.586ms  trace_kernel_baseline(RenderParams, unsigned int*)
+                    1.92%  7.5416ms        22  342.80us  331.95us  388.52us  [CUDA memcpy DtoH]
