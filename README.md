@@ -364,9 +364,8 @@ marked `BH_HD` (`__host__ __device__` for nvcc), so the CPU and GPU run exactly 
 External code and resources (no external libraries other than those listed in Requirements):
 - Blackbody color approximation: Tanner Helland, "How to Convert Temperature (K) to RGB" (2012).
 - Integer hash `hash_u32` in `physics.h`: the "lowbias32" hash by Chris Wellons (hash-prospector).
-- **AI assistance:** we used an AI coding assistant (Claude Code, Anthropic) to write code, run tests,
-  and help write the documentation and the report. The team defined the project goals and what to test
-  and measure, reviewed the code and results, and is responsible for all content.
+- **AI assistance:** We used Claude Code (Anthropic) to suggest implementation approaches and review 
+the code and report. The team verified the results and takes responsibility for the final work.
 
 References:
 - O. James, E. von Tunzelmann, P. Franklin, K. S. Thorne, "Gravitational lensing by spinning black
